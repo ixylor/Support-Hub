@@ -148,6 +148,20 @@
       "when": 1790214339911,
       "tag": "0020_text_only_knowledge_base_live_attachments",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1797836901490,
+      "tag": "0021_multiple_mailboxes",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1797838632558,
+      "tag": "0022_little_roxanne_simpson",
+      "breakpoints": true
     }
   ]
 }

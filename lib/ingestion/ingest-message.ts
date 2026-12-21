@@ -17,14 +17,14 @@ const REOPENABLE_STATUSES = ["resolved", "waiting_on_customer"] as const;
 export async function ingestMessage(
   mailboxConnectionId: string,
   message: ProviderMessage
-): Promise<void> {
+): Promise<boolean> {
   const [existingMessage] = await db
     .select({ id: ticketMessages.id })
     .from(ticketMessages)
     .where(eq(ticketMessages.providerMessageId, message.providerMessageId))
     .limit(1);
   if (existingMessage) {
-    return; // Already ingested — overlapping poll window.
+    return false;
   }
 
   const [connection] = await db
@@ -43,7 +43,7 @@ export async function ingestMessage(
         )
       )
       .limit(1);
-    if (deletedThread) return;
+    if (deletedThread) return false;
   }
 
   const ingested = await db.transaction(async (tx) => {
@@ -105,11 +105,9 @@ export async function ingestMessage(
         break;
       }
 
-      // Reconnecting the same Google mailbox creates a new connection row.
-      // Gmail's thread is still the same conversation, so consult prior
-      // Google connection rows for RFC parent message IDs as well.
-      if (currentConnection?.provider === "google") {
-        const [googleRelatedTicket] = await tx
+      // A thread may predate the current connection to this mailbox.
+      if (currentConnection) {
+        const [historicalTicket] = await tx
           .select({ id: tickets.id, status: tickets.status })
           .from(ticketMessages)
           .innerJoin(tickets, eq(ticketMessages.ticketId, tickets.id))
@@ -117,14 +115,14 @@ export async function ingestMessage(
           .where(
             and(
               eq(ticketMessages.messageIdHeader, parentMessageId),
-              eq(mailboxConnections.provider, "google"),
-              eq(mailboxConnections.mailboxAddress, currentConnection.mailboxAddress)
+              eq(mailboxConnections.provider, currentConnection.provider),
+              sql`lower(${mailboxConnections.mailboxAddress}) = lower(${currentConnection.mailboxAddress})`
             )
           )
           .limit(1);
 
-        if (googleRelatedTicket) {
-          existingTicket = googleRelatedTicket;
+        if (historicalTicket) {
+          existingTicket = historicalTicket;
           break;
         }
       }
@@ -143,15 +141,15 @@ export async function ingestMessage(
         .limit(1);
     }
 
-    if (!existingTicket && currentConnection?.provider === "google") {
+    if (!existingTicket && currentConnection) {
       [existingTicket] = await tx
         .select({ id: tickets.id, status: tickets.status })
         .from(tickets)
         .innerJoin(mailboxConnections, eq(tickets.mailboxConnectionId, mailboxConnections.id))
         .where(
           and(
-            eq(mailboxConnections.provider, "google"),
-            eq(mailboxConnections.mailboxAddress, currentConnection.mailboxAddress),
+            eq(mailboxConnections.provider, currentConnection.provider),
+            sql`lower(${mailboxConnections.mailboxAddress}) = lower(${currentConnection.mailboxAddress})`,
             eq(tickets.providerThreadId, message.providerThreadId)
           )
         )
@@ -219,8 +217,6 @@ export async function ingestMessage(
       .returning({ id: ticketMessages.id });
 
     if (!insertedMessage) {
-      // Another poll cycle ingested this message concurrently. The
-      // This message was ingested concurrently, so there is nothing to add.
       return null;
     }
 
@@ -239,7 +235,7 @@ export async function ingestMessage(
     return { ticketId, isReply };
   });
 
-  if (!ingested) return;
+  if (!ingested) return false;
 
   if (ingested.isReply) {
     await supersedePendingApprovals(ingested.ticketId);
@@ -249,4 +245,5 @@ export async function ingestMessage(
     ticketId: ingested.ticketId,
     trigger: ingested.isReply ? "customer_reply" : "new_ticket",
   });
+  return true;
 }

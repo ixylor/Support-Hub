@@ -1,13 +1,15 @@
 import type { MailTransport } from "../transport";
-import { getActiveMailboxConnection } from "@/lib/mailbox/connection";
+import { getActiveConnectionForMailbox, getMailboxConnection } from "@/lib/mailbox/connection";
 import { createGoogleWorkspaceTransport } from "./google-workspace";
 import { createMicrosoftGraphTransport } from "./microsoft-graph";
 
-export async function getMailTransport(): Promise<MailTransport> {
-  const mailbox = await getActiveMailboxConnection();
-  if (mailbox?.provider === "google") {
-    return createGoogleWorkspaceTransport();
+export async function getMailTransport(mailboxConnectionId: string): Promise<MailTransport> {
+  const connection = await getMailboxConnection(mailboxConnectionId);
+  const mailbox = connection && await getActiveConnectionForMailbox(connection);
+  if (!mailbox) {
+    throw new Error("The mailbox that received this ticket is disconnected.");
   }
-  if (mailbox?.provider === "microsoft") return createMicrosoftGraphTransport();
-  throw new Error("Connect a Google Workspace or Microsoft 365 mailbox before sending replies.");
+  return mailbox.provider === "google"
+    ? createGoogleWorkspaceTransport(mailbox)
+    : createMicrosoftGraphTransport(mailbox);
 }

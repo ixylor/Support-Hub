@@ -14,6 +14,7 @@ vi.mock("pg-boss", () => ({
     return {
       start: startMock,
       createQueue: createQueueMock,
+      unschedule: vi.fn(),
       on: onMock,
     };
   }),

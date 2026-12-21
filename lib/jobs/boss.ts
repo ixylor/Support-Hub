@@ -10,13 +10,14 @@ let starting: Promise<PgBoss> | null = null;
 // pg-boss owns its own `pgboss` schema and runs its own migrations, so it
 // never collides with drizzle-kit's.
 async function start(): Promise<PgBoss> {
-  const boss = new PgBoss(process.env.DATABASE_URL!);
+  const boss = new PgBoss({ connectionString: process.env.DATABASE_URL!, schedule: false });
 
   boss.on("error", (error) => {
     console.error("pg-boss error:", error);
   });
 
   await boss.start();
+  await boss.unschedule("mailbox.poll");
 
   // Queues must exist before anything is sent to them.
   for (const name of Object.values(QUEUES)) {

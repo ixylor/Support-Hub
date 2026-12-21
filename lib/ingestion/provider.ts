@@ -12,6 +12,7 @@ export interface ProviderMessage {
   subject: string;
   bodyText: string;
   sentAt: Date;
+  syncCursor?: string;
   attachments: AttachmentRef[];
   // RFC headers are needed when support sends a reply. Provider ids identify
   // the message to an API, but they do not create an email thread.
@@ -31,6 +32,19 @@ export interface OAuthTokens {
 }
 
 export interface MailProvider {
+  getNewMessages(
+    accessToken: string, cursor: string | null, mailboxAddress: string, signal?: AbortSignal
+  ): Promise<FetchMessagesResult>;
+  listAttachments?(accessToken: string, providerMessageId: string, mailboxAddress: string): Promise<AttachmentRef[]>;
+  downloadAttachment(
+    accessToken: string,
+    providerMessageId: string,
+    attachment: AttachmentRef,
+    mailboxAddress: string
+  ): Promise<Buffer>;
+}
+
+export interface DelegatedMailProvider extends MailProvider {
   getAuthorizationUrl(clientId: string, redirectUri: string, state: string): string;
   exchangeCodeForTokens(
     clientId: string,
@@ -39,11 +53,4 @@ export interface MailProvider {
     redirectUri: string
   ): Promise<OAuthTokens>;
   refreshAccessToken(clientId: string, clientSecret: string, refreshToken: string): Promise<string>;
-  getNewMessages(accessToken: string, cursor: string | null): Promise<FetchMessagesResult>;
-  listAttachments?(accessToken: string, providerMessageId: string): Promise<AttachmentRef[]>;
-  downloadAttachment(
-    accessToken: string,
-    providerMessageId: string,
-    attachment: AttachmentRef
-  ): Promise<Buffer>;
 }

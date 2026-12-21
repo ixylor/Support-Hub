@@ -1,6 +1,7 @@
 import { headers } from "next/headers";
 import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth/server";
+import { drainAfterResponse } from "@/lib/jobs/after-response";
 import {
   createArticleEntry,
   knowledgeBaseReadiness,
@@ -51,6 +52,7 @@ export async function POST(request: Request) {
       uploadedByUserId: session.user.id,
     });
 
+    drainAfterResponse();
     return NextResponse.json({ id }, { status: 201 });
   } catch (error) {
     return NextResponse.json({ error: (error as Error).message }, { status: 400 });

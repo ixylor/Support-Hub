@@ -3,7 +3,6 @@ import { and, desc, eq } from "drizzle-orm";
 import { azureChatClient } from "@/lib/ai/chat";
 import { db } from "@/lib/db/client";
 import { ticketApprovals, ticketMessages, ticketSendAttempts } from "@/lib/db/schema";
-import { getMailTransport } from "@/lib/mail/transports";
 import { compileWorkflowGraph } from "./graph";
 import { getWorkflowSettings } from "./settings";
 
@@ -16,7 +15,6 @@ function threadIdFor(ticketId: string, inboundMessageId: string | undefined): st
 async function graph() {
   return compileWorkflowGraph({
     chat: azureChatClient,
-    transport: await getMailTransport(),
   });
 }
 

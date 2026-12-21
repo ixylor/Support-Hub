@@ -27,7 +27,9 @@ describe("migration smoke test", () => {
 
   const expectedEnums = [
     "mailbox_provider",
+    "mailbox_send_mode",
     "mailbox_status",
+    "message_delivery",
     "message_direction",
     "ticket_category",
     "ticket_priority",
@@ -91,11 +93,15 @@ describe("migration smoke test", () => {
     expect(rows.map((row) => row.enumlabel)).toEqual(expect.arrayContaining(["microsoft", "google"]));
   });
 
-  it("enforces at most one active mailbox connection", async () => {
-    const rows = await db.execute<{ indexname: string }>(
-      sql`SELECT indexname FROM pg_indexes WHERE indexname = 'mailbox_connections_one_active'`
+  it("enforces one active connection per provider and mailbox address", async () => {
+    const rows = await db.execute<{ indexname: string; indexdef: string }>(
+      sql`SELECT indexname, indexdef FROM pg_indexes
+        WHERE indexname IN ('mailbox_connections_active_address', 'mailbox_connections_one_active')`
     );
 
     expect(rows.length).toBe(1);
+    expect(rows[0].indexname).toBe("mailbox_connections_active_address");
+    expect(rows[0].indexdef).toContain("lower(mailbox_address)");
+    expect(rows[0].indexdef).toContain("'active'");
   });
 });

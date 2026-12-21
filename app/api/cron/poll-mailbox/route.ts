@@ -1,27 +1,39 @@
-import { NextResponse, type NextRequest } from "next/server";
-import { timingSafeEqual } from "node:crypto";
-import { QUEUES, enqueue } from "@/lib/jobs/boss";
+import { createHash, timingSafeEqual } from "node:crypto";
+import { after } from "next/server";
+import { withMailboxPollLock } from "@/lib/ingestion/poll-lock";
+import { pollAllMailboxes } from "@/lib/ingestion/poll-mailbox";
+import { drainQueues } from "@/lib/jobs/drain";
 
-// The poll itself is now a scheduled pg-boss job (see lib/jobs/handlers.ts).
-// This route remains so an operator can trigger one immediately without
-// waiting for the next scheduled run.
-export async function POST(request: NextRequest) {
-  const providedSecret = request.headers.get("x-cron-secret");
-  const expectedSecret = process.env.CRON_SECRET;
+export const maxDuration = 300;
 
-  if (!expectedSecret) {
-    return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
+function digest(value: string): Buffer {
+  return createHash("sha256").update(value).digest();
+}
+
+export function POST(request: Request) {
+  const provided = request.headers.get("x-cron-secret");
+  const secret = process.env.CRON_SECRET;
+  if (!secret || !provided || !timingSafeEqual(digest(provided), digest(secret))) {
+    return Response.json({ error: "Unauthorized." }, { status: 401 });
   }
 
-  if (!providedSecret || providedSecret.length !== expectedSecret.length) {
-    return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
-  }
-
-  if (!timingSafeEqual(Buffer.from(providedSecret), Buffer.from(expectedSecret))) {
-    return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
-  }
-
-  await enqueue(QUEUES.mailboxPoll, {});
-
-  return NextResponse.json({ queued: true });
+  after(async () => {
+    try {
+      const deadlineMs = Date.now() + 260_000;
+      const result = await withMailboxPollLock(async () => {
+        const mailboxes = await pollAllMailboxes(AbortSignal.timeout(180_000));
+        const jobs = await drainQueues({ deadlineMs, supervise: true });
+        return {
+          checked: mailboxes.length,
+          ingested: mailboxes.reduce((total, mailbox) => total + mailbox.ingested, 0),
+          errors: mailboxes.filter((mailbox) => mailbox.error).length,
+          jobs,
+        };
+      });
+      if (!("skipped" in result)) console.info("Mailbox cron completed", JSON.stringify(result));
+    } catch (error) {
+      console.error("Mailbox cron failed", error instanceof Error ? error.message : String(error));
+    }
+  });
+  return Response.json({ accepted: true }, { status: 202 });
 }

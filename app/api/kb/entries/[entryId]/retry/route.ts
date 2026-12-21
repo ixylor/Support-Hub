@@ -1,6 +1,7 @@
 import { headers } from "next/headers";
 import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth/server";
+import { drainAfterResponse } from "@/lib/jobs/after-response";
 import { knowledgeBaseReadiness, requeueEntry } from "@/lib/kb/entries";
 
 export async function POST(
@@ -19,6 +20,7 @@ export async function POST(
 
   const { entryId } = await params;
   await requeueEntry(entryId);
+  drainAfterResponse();
 
   return NextResponse.json({ ok: true });
 }

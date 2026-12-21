@@ -18,6 +18,7 @@ vi.mock("@/lib/workflow/approvals", async (importOriginal) => ({
   getApprovalForTicket: mocks.getApprovalForTicket,
 }));
 vi.mock("@/lib/jobs/boss", () => ({ enqueue: mocks.enqueue }));
+vi.mock("@/lib/jobs/after-response", () => ({ drainAfterResponse: vi.fn() }));
 vi.mock("@/lib/workflow/permissions", () => ({
   canDecideApproval: mocks.canDecideApproval,
 }));

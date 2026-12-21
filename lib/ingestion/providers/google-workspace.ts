@@ -1,4 +1,5 @@
-import type { AttachmentRef, MailProvider, OAuthTokens, ProviderMessage } from "../provider";
+import { MailboxAccessError, MailboxRequestError } from "@/lib/mailbox/errors";
+import type { AttachmentRef, DelegatedMailProvider, OAuthTokens, ProviderMessage } from "../provider";
 
 const GMAIL_BASE = "https://gmail.googleapis.com/gmail/v1/users/me";
 const TOKEN_URL = "https://oauth2.googleapis.com/token";
@@ -68,9 +69,15 @@ async function refreshAccessToken(
       client_id: clientId,
       client_secret: clientSecret,
     }),
+    signal: AbortSignal.timeout(15_000),
   });
   if (!response.ok) {
-    throw new Error(`Google token refresh failed: ${response.status}`);
+    const body = await response.json().catch(() => null) as { error?: string } | null;
+    const message = `Google token refresh failed: ${response.status}`;
+    if (["invalid_grant", "invalid_client", "unauthorized_client"].includes(body?.error ?? "")) {
+      throw new MailboxAccessError(message);
+    }
+    throw new MailboxRequestError(message, response.status);
   }
   const { access_token } = (await response.json()) as { access_token: string };
   return access_token;
@@ -123,12 +130,28 @@ function extractEmailAddress(fromHeader: string): string {
   return match ? match[1] : fromHeader.trim();
 }
 
-async function fetchFullMessage(accessToken: string, id: string): Promise<ProviderMessage> {
+async function gmailPollError(response: Response, operation: string): Promise<Error> {
+  const message = `Gmail ${operation} failed: ${response.status}`;
+  if (response.status === 403) {
+    const body = await response.json().catch(() => null) as {
+      error?: { errors?: Array<{ reason?: string }> };
+    } | null;
+    const reasons = body?.error?.errors;
+    const quota = Array.isArray(reasons) && reasons.find(({ reason }) =>
+      ["dailyLimitExceeded", "rateLimitExceeded", "userRateLimitExceeded"].includes(reason ?? "")
+    );
+    if (quota) return new Error(`${message} (${quota.reason})`);
+  }
+  return new MailboxRequestError(message, response.status);
+}
+
+async function fetchFullMessage(accessToken: string, id: string, signal?: AbortSignal): Promise<ProviderMessage> {
   const response = await fetch(`${GMAIL_BASE}/messages/${encodeURIComponent(id)}?format=full`, {
     headers: { Authorization: `Bearer ${accessToken}` },
+    signal,
   });
   if (!response.ok) {
-    throw new Error(`Gmail message fetch failed: ${response.status}`);
+    throw await gmailPollError(response, "message fetch");
   }
   const data = (await response.json()) as {
     id: string;
@@ -166,20 +189,21 @@ async function fetchFullMessage(accessToken: string, id: string): Promise<Provid
 // (confirmed against a live mailbox), so falling back to epoch there would silently
 // drop the first sync forever. Falling back to "now" instead means no historical
 // backfill, matching the intended behaviour.
-async function getNewMessages(accessToken: string, cursor: string | null) {
+async function getNewMessages(accessToken: string, cursor: string | null, _mailboxAddress?: string, signal?: AbortSignal) {
   const afterSeconds = Math.floor(new Date(cursor ?? new Date()).getTime() / 1000);
   const query = encodeURIComponent(`in:inbox after:${afterSeconds}`);
   const response = await fetch(`${GMAIL_BASE}/messages?q=${query}&maxResults=50`, {
     headers: { Authorization: `Bearer ${accessToken}` },
+    signal,
   });
   if (!response.ok) {
-    throw new Error(`Gmail message list failed: ${response.status}`);
+    throw await gmailPollError(response, "message list");
   }
   const data = (await response.json()) as { messages?: Array<{ id: string }> };
 
   const messages: ProviderMessage[] = [];
   for (const item of data.messages ?? []) {
-    messages.push(await fetchFullMessage(accessToken, item.id));
+    messages.push(await fetchFullMessage(accessToken, item.id, signal));
   }
 
   // Gmail's list endpoint returns newest-first. Sort ascending so this provider
@@ -226,11 +250,11 @@ async function listAttachments(accessToken: string, providerMessageId: string): 
   return collectAttachments(message.payload?.parts ?? []);
 }
 
-export const googleWorkspaceProvider: MailProvider = {
+export const googleWorkspaceProvider = {
   getAuthorizationUrl,
   exchangeCodeForTokens,
   refreshAccessToken,
   getNewMessages,
   listAttachments,
   downloadAttachment,
-};
+} satisfies DelegatedMailProvider;

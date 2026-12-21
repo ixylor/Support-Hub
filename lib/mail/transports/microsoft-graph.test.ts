@@ -1,0 +1,60 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { getAccessToken } from "@/lib/mailbox/access-token";
+import type { MailboxConnection } from "@/lib/mailbox/connection";
+import { createMicrosoftGraphTransport } from "./microsoft-graph";
+
+vi.mock("@/lib/mailbox/access-token", () => ({ getAccessToken: vi.fn(async () => "app-token") }));
+
+describe("Microsoft Graph transport", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("verifies and replies from the bound mailbox", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(Response.json({ id: "inbox" }))
+      .mockResolvedValueOnce(new Response(null, { status: 202 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const mailbox: MailboxConnection = {
+      id: "personal-connection", provider: "microsoft", authMode: "application",
+      sendMode: "send", delegatedVia: null,
+      mailboxAddress: "personal+alias@example.com", encryptedRefreshToken: null,
+      connectedByUserId: "admin", status: "active", syncCursor: null,
+      lastPolledAt: null, lastError: null, createdAt: new Date(), updatedAt: new Date(),
+    };
+    const transport = createMicrosoftGraphTransport(mailbox);
+    await transport.verify();
+    await expect(transport.send({
+      to: "customer@example.com", subject: "Re: Help", bodyText: "We can help.",
+      threadId: "thread", replyToProviderMessageId: "original/id", inReplyTo: null, references: [],
+    })).resolves.toMatchObject({ providerMessageId: expect.stringMatching(/^graph-sent-/), delivery: "sent" });
+
+    const base = "https://graph.microsoft.com/v1.0/users/personal%2Balias%40example.com";
+    expect(fetchMock.mock.calls[0][0]).toBe(`${base}/mailFolders/inbox?$select=id`);
+    expect(fetchMock.mock.calls[1][0]).toBe(`${base}/messages/original%2Fid/reply`);
+    expect(fetchMock.mock.calls[1][1]).toMatchObject({
+      method: "POST", body: JSON.stringify({ comment: "We can help." }),
+    });
+    expect(getAccessToken).toHaveBeenCalledTimes(2);
+    expect(getAccessToken).toHaveBeenCalledWith(mailbox);
+  });
+
+  it("creates an Outlook reply draft without calling the send endpoint", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(Response.json({ id: "draft-id" }, { status: 201 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const transport = createMicrosoftGraphTransport({
+      id: "shared-connection", provider: "microsoft", authMode: "delegated",
+      sendMode: "draft", delegatedVia: "agent@example.com",
+      mailboxAddress: "shared@example.com", encryptedRefreshToken: "unused",
+      connectedByUserId: "admin", status: "active", syncCursor: null,
+      lastPolledAt: null, lastError: null, createdAt: new Date(), updatedAt: new Date(),
+    });
+
+    await expect(transport.send({
+      to: "customer@example.com", subject: "Re: Help", bodyText: "We can help.",
+      threadId: "thread", replyToProviderMessageId: "original/id", inReplyTo: null, references: [],
+    })).resolves.toEqual({ providerMessageId: "draft-id", messageIdHeader: null, delivery: "drafted" });
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
+      "https://graph.microsoft.com/v1.0/users/shared%40example.com/messages/original%2Fid/createReply",
+      expect.objectContaining({ method: "POST", body: JSON.stringify({ comment: "We can help." }) }),
+    );
+  });
+});

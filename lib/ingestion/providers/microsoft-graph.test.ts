@@ -1,130 +1,119 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { microsoftGraphProvider } from "./microsoft-graph";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { getMicrosoftAccessToken, microsoftGraphProvider, verifyMicrosoftMailbox } from "./microsoft-graph";
 
-describe("microsoft graph provider", () => {
+const mailbox = "support+test@example.com";
+const mailboxUrl = "https://graph.microsoft.com/v1.0/users/support%2Btest%40example.com";
+const messageUrl = `${mailboxUrl}/mailFolders/inbox/messages`;
+const startCursor = "2026-12-01T00:00:00Z";
+
+function message(id: string, time = "2026-12-01T00:01:00Z") {
+  return {
+    id, conversationId: "thread", from: { emailAddress: { address: "customer@example.com" } },
+    subject: "Support", receivedDateTime: time, body: { content: "<p>Hello</p>" },
+    internetMessageHeaders: [{ name: "Message-ID", value: "<m@example.com>" }],
+  };
+}
+
+describe("Microsoft Graph application mailbox", () => {
+  const fetchMock = vi.fn<typeof fetch>();
+
+  beforeEach(() => {
+    fetchMock.mockReset();
+    vi.stubGlobal("fetch", fetchMock);
+  });
+
   afterEach(() => {
     vi.unstubAllGlobals();
+    vi.useRealTimers();
   });
 
-  it("builds an authorization URL with the required scopes", () => {
-    const url = microsoftGraphProvider.getAuthorizationUrl(
-      "client-id",
-      "https://app.test/callback",
-      "state-123"
-    );
-
-    expect(url).toContain("https://login.microsoftonline.com/common/oauth2/v2.0/authorize");
-    expect(url).toContain("client_id=client-id");
-    expect(url).toContain("state=state-123");
-  });
-
-  it("exchanges an authorization code for a refresh token and mailbox address", async () => {
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(
-        new Response(JSON.stringify({ refresh_token: "rt-1", access_token: "at-1" }), { status: 200 })
-      )
-      .mockResolvedValueOnce(new Response(JSON.stringify({ mail: "support@example.com" }), { status: 200 }));
-    vi.stubGlobal("fetch", fetchMock);
-
-    const result = await microsoftGraphProvider.exchangeCodeForTokens(
-      "client-id",
-      "client-secret",
-      "auth-code",
-      "https://app.test/callback"
-    );
-
-    expect(result).toEqual({ refreshToken: "rt-1", mailboxAddress: "support@example.com" });
-  });
-
-  it("refreshes an access token", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({ access_token: "at-2" }), { status: 200 }))
-    );
-
-    const token = await microsoftGraphProvider.refreshAccessToken("client-id", "client-secret", "rt-1");
-
-    expect(token).toBe("at-2");
-  });
-
-  it("fetches new messages with their attachments and advances the cursor", async () => {
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            value: [
-              {
-                id: "msg-1",
-                conversationId: "conv-1",
-                from: { emailAddress: { address: "customer@example.com" } },
-                subject: "Help needed",
-                body: { content: "<p>Hello</p>" },
-                receivedDateTime: "2026-09-19T10:00:00.000Z",
-              },
-            ],
-          }),
-          { status: 200 }
-        )
-      )
-      .mockResolvedValueOnce(
-        new Response(JSON.stringify({ value: [{ id: "att-1", name: "log.txt", contentType: "text/plain" }] }), {
-          status: 200,
-        })
-      );
-    vi.stubGlobal("fetch", fetchMock);
-
-    const result = await microsoftGraphProvider.getNewMessages("access-token", null);
-
-    expect(result.messages).toEqual([
-      {
-        providerMessageId: "msg-1",
-        providerThreadId: "conv-1",
-        senderEmail: "customer@example.com",
-        subject: "Help needed",
-        bodyText: "Hello",
-        sentAt: new Date("2026-09-19T10:00:00.000Z"),
-        attachments: [{ id: "att-1", filename: "log.txt", contentType: "text/plain" }],
-      },
-    ]);
-    expect(result.nextCursor).toBe("2026-09-19T10:00:00.000Z");
-  });
-
-  it("downloads attachment content as a buffer", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi
-        .fn()
-        .mockResolvedValueOnce(
-          new Response(JSON.stringify({ contentBytes: Buffer.from("file contents").toString("base64") }), {
-            status: 200,
-          })
-        )
-    );
-
-    const buffer = await microsoftGraphProvider.downloadAttachment("access-token", "msg-1", {
-      id: "att-1",
-      filename: "log.txt",
-      contentType: "text/plain",
+  it("uses tenant application credentials, shares an in-flight token, and refreshes before expiry", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const credentials = { tenantId: "test-tenant", clientId: "app-id", clientSecret: "app-secret" };
+    fetchMock.mockResolvedValueOnce(Response.json({ access_token: "first-token", expires_in: 3600 }));
+    expect(await Promise.all([getMicrosoftAccessToken(credentials), getMicrosoftAccessToken(credentials)]))
+      .toEqual(["first-token", "first-token"]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("https://login.microsoftonline.com/test-tenant/oauth2/v2.0/token");
+    expect(init?.method).toBe("POST");
+    expect(Object.fromEntries(init?.body as URLSearchParams)).toEqual({
+      grant_type: "client_credentials", scope: "https://graph.microsoft.com/.default",
+      client_id: "app-id", client_secret: "app-secret",
     });
-
-    expect(buffer.toString("utf8")).toBe("file contents");
+    vi.setSystemTime(Date.now() + 3_299_000);
+    expect(await getMicrosoftAccessToken(credentials)).toBe("first-token");
+    vi.setSystemTime(Date.now() + 1_000);
+    fetchMock.mockResolvedValueOnce(Response.json({ access_token: "second-token", expires_in: 3600 }));
+    expect(await getMicrosoftAccessToken(credentials)).toBe("second-token");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
-  it("encodes message and attachment ids in URLs", async () => {
-    const fetchMock = vi.fn().mockResolvedValueOnce(
-      new Response(JSON.stringify({ contentBytes: Buffer.from("test").toString("base64") }), { status: 200 })
-    );
-    vi.stubGlobal("fetch", fetchMock);
+  it("surfaces Microsoft token and Graph errors without echoing credentials", async () => {
+    fetchMock
+      .mockResolvedValueOnce(Response.json({
+        error: "invalid_client", error_description: "AADSTS7000215: Invalid client secret app-secret",
+      }, { status: 401 }))
+      .mockResolvedValueOnce(Response.json({
+        error: { code: "ErrorAccessDenied", message: "Access to this inbox is denied (test-token)" },
+      }, { status: 403 }));
+    await expect(getMicrosoftAccessToken({ tenantId: "denied", clientId: "app-id", clientSecret: "app-secret" }))
+      .rejects.toThrow("invalid_client AADSTS7000215: Invalid client secret [redacted]");
+    await expect(verifyMicrosoftMailbox("test-token", mailbox))
+      .rejects.toThrow("ErrorAccessDenied: Access to this inbox is denied ([redacted])");
+    const [url, init] = fetchMock.mock.calls[1];
+    expect(url).toBe(`${mailboxUrl}/mailFolders/inbox?$select=id`);
+    expect(new Headers(init?.headers).get("authorization")).toBe("Bearer test-token");
+  });
 
-    await microsoftGraphProvider.downloadAttachment("access-token", "msg?123&test", {
-      id: "att#456?789",
-      filename: "file.txt",
-      contentType: "text/plain",
+  it("follows nextLink, maps headers and attachments, and advances to the last returned message", async () => {
+    const nextLink = `${messageUrl}?$skip=1`;
+    const lastTimestamp = "2026-12-01T00:02:00Z";
+    fetchMock
+      .mockResolvedValueOnce(Response.json({ value: [message("first")], "@odata.nextLink": nextLink }))
+      .mockResolvedValueOnce(Response.json({ value: [{ id: "file-id", name: "guide.pdf", contentType: "application/pdf", size: 42 }] }))
+      .mockResolvedValueOnce(Response.json({ value: [message("second", lastTimestamp)] }))
+      .mockResolvedValueOnce(Response.json({ value: [] }));
+    const result = await microsoftGraphProvider.getNewMessages("test-token", startCursor, mailbox);
+    expect(result.messages).toHaveLength(2);
+    expect(result.messages[0]).toMatchObject({
+      bodyText: "Hello",
+      senderEmail: "customer@example.com",
+      messageIdHeader: "<m@example.com>",
+      attachments: [{ id: "file-id", filename: "guide.pdf", contentType: "application/pdf", sizeBytes: 42 }],
     });
+    expect(JSON.parse(result.nextCursor)).toEqual({ receivedAt: lastTimestamp, processedIds: ["second"] });
+    expect(fetchMock.mock.calls[0][0]).toEqual(expect.stringContaining(`${messageUrl}?`));
+    expect(fetchMock.mock.calls[1][0]).toBe(`${mailboxUrl}/messages/first/attachments?$select=id,name,contentType,size`);
+    expect(fetchMock.mock.calls[2][0]).toBe(nextLink);
+  });
 
-    expect(fetchMock.mock.calls[0][0]).toContain(encodeURIComponent("msg?123&test"));
-    expect(fetchMock.mock.calls[0][0]).toContain(encodeURIComponent("att#456?789"));
+  it("caps the batch and resumes without losing messages that share its boundary timestamp", async () => {
+    const items = Array.from({ length: 201 }, (_, index) => message(String(index)));
+    fetchMock.mockImplementation(async (url) => String(url).startsWith(messageUrl)
+      ? Response.json({ value: items })
+      : Response.json({ value: [] }));
+    const first = await microsoftGraphProvider.getNewMessages("test-token", startCursor, mailbox);
+    expect(first.messages).toHaveLength(200);
+    expect(first.messages.at(-1)?.providerMessageId).toBe("199");
+
+    const second = await microsoftGraphProvider.getNewMessages("test-token", first.nextCursor, mailbox);
+    expect(second.messages.map((item) => item.providerMessageId)).toEqual(["200"]);
+    expect(String(fetchMock.mock.calls[201][0])).toContain("receivedDateTime%20ge");
+  });
+
+  it("downloads using the encoded mailbox, message, and attachment IDs", async () => {
+    fetchMock.mockResolvedValueOnce(Response.json({ contentBytes: Buffer.from("contents").toString("base64") }));
+    const file = await microsoftGraphProvider.downloadAttachment("test-token", "message/id", {
+      id: "file/id", filename: "guide.pdf", contentType: "application/pdf",
+    }, mailbox);
+    expect(file.toString()).toBe("contents");
+    expect(fetchMock.mock.calls[0][0]).toBe(`${mailboxUrl}/messages/message%2Fid/attachments/file%2Fid`);
+  });
+
+  it("rejects pagination URLs outside the mailbox inbox", async () => {
+    fetchMock.mockResolvedValueOnce(Response.json({ value: [], "@odata.nextLink": "https://other.example.com/" }));
+    await expect(microsoftGraphProvider.getNewMessages("test-token", startCursor, mailbox)).rejects.toThrow("pagination URL");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

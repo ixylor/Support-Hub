@@ -11,6 +11,7 @@ vi.mock("@/lib/auth/server", () => ({
   auth: { api: { getSession: mocks.getSession } },
 }));
 vi.mock("@/lib/jobs/boss", () => ({ enqueue: mocks.enqueue }));
+vi.mock("@/lib/jobs/after-response", () => ({ drainAfterResponse: vi.fn() }));
 vi.mock("@/lib/db/client", () => ({ db: mocks.db }));
 
 const request = new Request("http://localhost/api/tickets/t1/run", { method: "POST" });

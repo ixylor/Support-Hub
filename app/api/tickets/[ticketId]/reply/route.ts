@@ -1,4 +1,4 @@
-import { asc, eq } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth/server";
 import { db } from "@/lib/db/client";
@@ -49,6 +49,7 @@ export async function POST(
   const input = (await request.json().catch(() => null)) as { action?: string; body?: string } | null;
   if (input?.action === "draft") {
     const messages = ticket.messages
+      .filter((message) => message.delivery !== "drafted")
       .map((message) => `${message.direction === "inbound" ? "Customer" : "Support"}: ${message.body}`)
       .join("\n\n");
     const result = await runAgent<ManualReplyDraft>({
@@ -87,6 +88,7 @@ export async function POST(
       subject: tickets.subject,
       requesterEmail: tickets.requesterEmail,
       providerThreadId: tickets.providerThreadId,
+      mailboxConnectionId: tickets.mailboxConnectionId,
       mailboxAddress: mailboxConnections.mailboxAddress,
     })
     .from(tickets)
@@ -102,7 +104,7 @@ export async function POST(
       messageIdHeader: ticketMessages.messageIdHeader,
     })
     .from(ticketMessages)
-    .where(eq(ticketMessages.ticketId, ticketId))
+    .where(and(eq(ticketMessages.ticketId, ticketId), sql`${ticketMessages.delivery} IS DISTINCT FROM 'drafted'`))
     .orderBy(asc(ticketMessages.sentAt));
   const references = thread
     .map((message) => message.messageIdHeader)
@@ -117,7 +119,7 @@ export async function POST(
     }
   }
 
-  const sent = await (await getMailTransport()).send({
+  const sent = await (await getMailTransport(row.mailboxConnectionId)).send({
     to: row.requesterEmail,
     subject: replySubject(row.subject),
     bodyText: body,
@@ -129,6 +131,7 @@ export async function POST(
   const [message] = await db.insert(ticketMessages).values({
     ticketId,
     direction: "outbound",
+    delivery: sent.delivery,
     senderEmail: row.mailboxAddress,
     body,
     providerMessageId: sent.providerMessageId,
@@ -136,5 +139,5 @@ export async function POST(
     inReplyToHeader: inReplyTo,
   }).returning({ id: ticketMessages.id });
 
-  return NextResponse.json({ ok: true, messageId: message.id });
+  return NextResponse.json({ ok: true, messageId: message.id, delivery: sent.delivery });
 }

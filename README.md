@@ -112,6 +112,43 @@ Both configs refuse to run if `TEST_DATABASE_URL` is unset or identical to
 - `pnpm db:migrate` — apply pending migrations to the dev database
 - `pnpm db:migrate:test` — apply pending migrations to the test database
 
+## Mailbox integrations
+
+In **Dashboard → Settings → Integrations**, Microsoft 365 has two connection modes.
+
+- **Sign in with Microsoft** uses delegated permissions to access the signed-in
+  account's mailbox. Use **Add shared mailbox** for a mailbox the account has
+  Full Access to in Outlook. If sign-in expires, **Sign in again** also renews
+  the connections for that account's shared mailboxes. Register the web redirect
+  URI `https://your-app-host/api/integrations/mailbox/callback` in Microsoft Entra.
+- **App access (admin consent)** uses client credentials. Save the Tenant ID,
+  client ID, and client secret, and grant admin consent for Microsoft Graph
+  Application permissions `Mail.Read` and `Mail.Send`. Polling works in the
+  background with no user sign-in.
+
+Set **Replies** on a Microsoft mailbox to **Send** or **Save as draft**.
+New Microsoft sign-in connections and their shared mailboxes default to drafts.
+Drafts appear in Outlook for review and keep the ticket open. Using drafts with
+app access also requires the Microsoft Graph Application `Mail.ReadWrite`
+permission for draft creation.
+
+### External polling schedule
+
+Configure an external cron to `POST /api/cron/poll-mailbox` every minute using
+the `x-cron-secret` header. Set the same `CRON_SECRET` value on Support Hub and
+in the scheduler's secret store. For example, with both variables set in the
+scheduler environment:
+
+```sh
+curl --fail --silent --show-error --request POST \
+  --header "x-cron-secret: ${CRON_SECRET}" \
+  "${SUPPORT_HUB_ORIGIN}/api/cron/poll-mailbox"
+```
+
+An authorized request returns HTTP 202 immediately. The background task checks
+mailboxes, drains queued jobs, and logs a summary. Overlapping runs skip work
+while another run holds the polling lock.
+
 ## Notes
 
 - Google OAuth (platform login) credentials are set via `.env`

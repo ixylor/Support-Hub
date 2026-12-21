@@ -2,6 +2,7 @@
 
 import { ChevronDownIcon, PaperclipIcon } from "lucide-react";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
+import { Badge } from "@/components/ui/badge";
 import {
   Collapsible,
   CollapsibleContent,
@@ -31,6 +32,7 @@ export type MessageListAttachment = {
 export type MessageListItem = {
   id: string;
   direction: "inbound" | "outbound";
+  delivery: "sent" | "drafted" | null;
   senderEmail: string;
   body: string;
   sentAtLabel: string;
@@ -116,7 +118,9 @@ export function MessageList({ messages }: { messages: MessageListItem[] }) {
           <CardHeader className="grid-cols-[1fr_auto] items-baseline">
             <div className="min-w-0">
               <span className="font-medium">{message.direction === "outbound" ? "Support" : message.senderEmail}</span>
-              <span className="ml-2 text-xs text-muted-foreground">{message.direction === "outbound" ? "sent" : "received"}</span>
+              {message.delivery === "drafted"
+                ? <Badge variant="secondary" className="ml-2">Draft saved in Outlook — not sent</Badge>
+                : <span className="ml-2 text-xs text-muted-foreground">{message.direction === "outbound" ? "sent" : "received"}</span>}
             </div>
             <span className="text-xs tabular-nums text-muted-foreground">{message.sentAtLabel}</span>
           </CardHeader>

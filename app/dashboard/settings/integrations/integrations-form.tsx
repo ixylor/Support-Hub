@@ -1,135 +1,194 @@
 "use client";
 
-import { useState } from "react";
-import { Button } from "@/components/ui/button";
+import { useState, type FormEvent } from "react";
+import { useRouter } from "next/navigation";
+import { Badge } from "@/components/ui/badge";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import type { MailboxConnection, MailboxProvider } from "@/lib/mailbox/connection";
+import type { ConfiguredMailboxProviders, MailboxCredentialHints } from "@/lib/mailbox/oauth-credentials";
 
-type Provider = "microsoft" | "google";
+type MailboxRow = Pick<MailboxConnection,
+  "id" | "provider" | "mailboxAddress" | "status" | "lastPolledAt" | "lastError" | "authMode" | "delegatedVia" | "sendMode"
+>;
 
-const PROVIDER_LABELS: Record<Provider, string> = {
+const microsoftSignIn = "/api/integrations/mailbox/connect?provider=microsoft";
+
+const PROVIDER_LABELS: Record<MailboxProvider, string> = {
   microsoft: "Microsoft 365",
   google: "Google Workspace",
 };
 
-const PROVIDER_OAUTH_DETAILS: Record<
-  Provider,
-  { permissions: { scope: string; purpose: string }[]; setup: string[] }
-> = {
-  google: {
-    permissions: [
-      {
-        scope: "https://www.googleapis.com/auth/gmail.readonly",
-        purpose: "Read inbox messages and download their attachments.",
-      },
-      {
-        scope: "https://www.googleapis.com/auth/gmail.send",
-        purpose: "Send replies from the connected mailbox.",
-      },
-    ],
-    setup: [
-      "In Google Cloud Console, enable the Gmail API and create an OAuth client for a Web application.",
-      "Add the redirect URI shown below to the OAuth client and configure the OAuth consent screen.",
-      "Enter the OAuth client ID and secret here, save them, then connect the Google Workspace mailbox.",
-    ],
-  },
-  microsoft: {
-    permissions: [
-      { scope: "User.Read", purpose: "Read the connected user’s basic profile to identify the mailbox." },
-      { scope: "Mail.Read", purpose: "Read inbox messages and download their attachments." },
-      { scope: "Mail.Send", purpose: "Send replies from the connected mailbox." },
-      { scope: "offline_access", purpose: "Keep mailbox syncing in the background using a refresh token." },
-    ],
-    setup: [
-      "In Microsoft Entra, register an app for accounts in any organizational directory (multitenant), then add a Web redirect URI shown below.",
-      "Add Microsoft Graph delegated permissions User.Read, Mail.Read, and Mail.Send. Grant admin consent if your tenant requires it.",
-      "Create a client secret. Enter the application (client) ID and secret here, save them, then connect the Microsoft 365 mailbox.",
-    ],
-  },
-};
+const checkTimeFormat = new Intl.DateTimeFormat("en", {
+  dateStyle: "medium",
+  timeStyle: "short",
+  timeZone: "UTC",
+});
+
+async function submit<T>(url: string, body: object, method = "POST"): Promise<T> {
+  const response = await fetch(url, {
+    method,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) {
+    const data = await response.json().catch(() => null) as { error?: string } | null;
+    throw new Error(data?.error ?? "The request failed. Please try again.");
+  }
+  return response.json();
+}
 
 export function IntegrationsForm({
-  connection,
+  connections,
   configuredProviders,
+  credentialHints,
 }: {
-  connection: { provider: Provider; mailboxAddress: string; status: string } | null;
-  configuredProviders: Record<string, boolean>;
+  connections: MailboxRow[];
+  configuredProviders: ConfiguredMailboxProviders;
+  credentialHints: MailboxCredentialHints;
 }) {
-  const [provider, setProvider] = useState<Provider>("microsoft");
-  const redirectUri =
-    typeof window === "undefined"
-      ? "https://your-app-host/api/integrations/mailbox/callback"
-      : `${window.location.origin}/api/integrations/mailbox/callback`;
+  const router = useRouter();
+  const [provider, setProvider] = useState<MailboxProvider>("microsoft");
+  const [configured, setConfigured] = useState(configuredProviders);
+  const [hints, setHints] = useState(credentialHints);
+  const [tenantId, setTenantId] = useState("");
   const [clientId, setClientId] = useState("");
   const [clientSecret, setClientSecret] = useState("");
-  const [saving, setSaving] = useState(false);
+  const [pending, setPending] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const redirectUri = `${typeof window === "undefined" ? "https://your-app-host" : window.location.origin}/api/integrations/mailbox/callback`;
+  const hasMicrosoftSignIn = connections.some((connection) =>
+    connection.provider === "microsoft" && connection.authMode === "delegated" &&
+    connection.status === "active" && !connection.delegatedVia
+  );
 
-  async function handleSaveCredentials() {
-    setSaving(true);
+  async function perform(action: string, run: () => Promise<void>) {
+    setPending(action);
     setError(null);
+    setSaved(false);
     try {
-      const response = await fetch("/api/settings/integrations/credentials", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ provider, clientId, clientSecret }),
-      });
-      if (!response.ok) {
-        throw new Error("Failed to save credentials.");
-      }
-      setSaved(true);
-    } catch {
-      setError("Failed to save credentials. Please try again.");
+      await run();
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "The request failed. Please try again.");
     } finally {
-      setSaving(false);
+      setPending(null);
     }
   }
 
-  async function handleDisconnect() {
-    await fetch("/api/integrations/mailbox/disconnect", { method: "POST" });
-    window.location.reload();
+  function refreshMailboxList() {
+    if (new URLSearchParams(window.location.search).has("error")) {
+      router.replace("/dashboard/settings/integrations");
+    } else {
+      router.refresh();
+    }
   }
 
-  if (connection) {
-    return (
-      <div className="flex flex-col gap-3">
-        <p className="text-sm">
-          Connected as <span className="font-medium">{connection.mailboxAddress}</span> (
-          {PROVIDER_LABELS[connection.provider]}) — status: {connection.status}
-        </p>
-        <div className="rounded-lg border bg-muted/30 p-4 text-sm">
-          <p className="font-medium">Permissions requested for {PROVIDER_LABELS[connection.provider]}</p>
-          <ul className="mt-3 space-y-2">
-            {PROVIDER_OAUTH_DETAILS[connection.provider].permissions.map(({ scope, purpose }) => (
-              <li key={scope} className="leading-5 text-muted-foreground">
-                <code className="break-all text-foreground">{scope}</code> — {purpose}
-              </li>
-            ))}
-          </ul>
-          <p className="mt-3 text-muted-foreground">
-            These are the OAuth scopes Support Hub requests. Only one mailbox can be connected at a time;
-            disconnect this mailbox before switching providers or reconnecting after a permission change.
-          </p>
-        </div>
-        <Button variant="outline" onClick={handleDisconnect}>
-          Disconnect
-        </Button>
-      </div>
-    );
+  function saveCredentials(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    void perform("save", async () => {
+      const result = await submit<{ configured: ConfiguredMailboxProviders; credentialHints: MailboxCredentialHints }>(
+        "/api/settings/integrations/credentials", { provider, clientId, clientSecret, tenantId: tenantId.trim() },
+      );
+      setConfigured(result.configured);
+      setHints(result.credentialHints);
+      setClientSecret("");
+      setSaved(true);
+    });
   }
 
-  const canConnect = saved || configuredProviders[provider];
+  function addMailbox(event: FormEvent<HTMLFormElement>, authMode: MailboxRow["authMode"]) {
+    event.preventDefault();
+    const mailboxAddress = new FormData(event.currentTarget).get("mailboxAddress");
+    void perform(authMode, async () => {
+      await submit("/api/integrations/mailbox", { provider: "microsoft", mailboxAddress, authMode });
+      refreshMailboxList();
+    });
+  }
+
+  function disconnect(connectionId: string) {
+    void perform(connectionId, async () => {
+      await submit("/api/integrations/mailbox/disconnect", { connectionId });
+      refreshMailboxList();
+    });
+  }
+
+  function changeSendMode(connectionId: string, sendMode: MailboxRow["sendMode"]) {
+    void perform(connectionId, async () => {
+      await submit(`/api/integrations/mailbox/${connectionId}`, { sendMode }, "PATCH");
+      refreshMailboxList();
+    });
+  }
 
   return (
     <div className="flex flex-col gap-4">
+      {connections.length ? (
+        <ul className="divide-y rounded-lg border">
+          {connections.map((connection) => (
+            <li key={connection.id} className="flex flex-wrap items-start justify-between gap-3 p-4 text-sm">
+              <div className="min-w-0 space-y-1">
+                <p className="break-all font-medium">{connection.mailboxAddress}</p>
+                <div className="flex flex-wrap items-center gap-2 text-muted-foreground">
+                  {PROVIDER_LABELS[connection.provider]}
+                  <Badge variant={connection.status === "error" ? "destructive" : "outline"}>{connection.status}</Badge>
+                </div>
+                <p className="break-all text-muted-foreground">
+                  {connection.authMode === "application" ? "App access" : `Signed in as ${connection.delegatedVia ?? connection.mailboxAddress}`}
+                </p>
+                <label className="flex items-center gap-2">
+                  Replies
+                  <select
+                    className="rounded-md border bg-background px-2 py-1"
+                    value={connection.sendMode}
+                    disabled={pending !== null || connection.provider === "google"}
+                    onChange={(event) => changeSendMode(connection.id, event.target.value as MailboxRow["sendMode"])}
+                  >
+                    <option value="send">Send</option>
+                    {connection.provider === "microsoft" ? <option value="draft">Save as draft</option> : null}
+                  </select>
+                </label>
+                <p className="text-muted-foreground">
+                  {connection.lastPolledAt
+                    ? <>Last checked <time dateTime={connection.lastPolledAt.toISOString()}>{checkTimeFormat.format(connection.lastPolledAt)} UTC</time></>
+                    : "Never checked"}
+                </p>
+                {connection.lastError ? <p className="break-words text-destructive">{connection.lastError}</p> : null}
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {connection.provider === "microsoft" && connection.authMode === "delegated" && connection.status === "error" ? (
+                  <a className={buttonVariants({ variant: "outline", size: "sm" })}
+                    href={`${microsoftSignIn}&account=${encodeURIComponent(connection.delegatedVia ?? connection.mailboxAddress)}`}>
+                    Sign in again
+                  </a>
+                ) : null}
+                {connection.status !== "disconnected" ? (
+                  <Button variant="outline" size="sm" disabled={pending !== null} onClick={() => disconnect(connection.id)}>
+                    Disconnect
+                  </Button>
+                ) : null}
+              </div>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+
+      {error ? <p role="alert" className="break-words text-sm text-destructive">{error}</p> : null}
+
       <div className="flex gap-2">
-        {(Object.keys(PROVIDER_LABELS) as Provider[]).map((option) => (
+        {(Object.keys(PROVIDER_LABELS) as MailboxProvider[]).map((option) => (
           <Button
             key={option}
             variant={provider === option ? "default" : "outline"}
+            aria-pressed={provider === option}
+            disabled={pending !== null}
             onClick={() => {
+              if (provider === option) return;
               setProvider(option);
+              setClientId("");
+              setClientSecret("");
               setSaved(false);
+              setError(null);
             }}
           >
             {PROVIDER_LABELS[option]}
@@ -138,48 +197,98 @@ export function IntegrationsForm({
       </div>
 
       <div className="rounded-lg border bg-muted/30 p-4 text-sm">
-        <p className="font-medium">OAuth setup for {PROVIDER_LABELS[provider]}</p>
-        <ol className="mt-2 list-inside list-decimal space-y-1 leading-6 text-muted-foreground">
-          {PROVIDER_OAUTH_DETAILS[provider].setup.map((step) => <li key={step}>{step}</li>)}
-        </ol>
-        <p className="mt-3 font-medium">Permissions Support Hub requests</p>
-        <ul className="mt-2 space-y-2">
-          {PROVIDER_OAUTH_DETAILS[provider].permissions.map(({ scope, purpose }) => (
-            <li key={scope} className="leading-5 text-muted-foreground">
-              <code className="break-all text-foreground">{scope}</code> — {purpose}
-            </li>
-          ))}
-        </ul>
-        {provider === "google" ? (
-          <p className="mt-3 text-muted-foreground">
-            Google classifies <code>gmail.readonly</code> as a restricted scope. Production use with
-            external workspaces requires OAuth verification; because Support Hub processes mail on
-            its server, Google may also require a security assessment.
-          </p>
+        {provider === "microsoft" ? (
+          <>
+            <p className="font-medium">Microsoft Entra app registration</p>
+            <ol className="mt-2 list-inside list-decimal space-y-1 leading-6 text-muted-foreground">
+              <li>Register an app in the tenant that hosts your mailboxes and create a client secret.</li>
+              <li>Add the redirect URI below to the app registration for Microsoft sign-in.</li>
+              <li>Save the client ID and secret below.</li>
+            </ol>
+            <p className="mt-3 text-muted-foreground">OAuth redirect URI</p>
+            <code suppressHydrationWarning className="mt-1 block break-all text-foreground">{redirectUri}</code>
+          </>
+        ) : (
+          <>
+            <p className="font-medium">Google Workspace OAuth setup</p>
+            <ol className="mt-2 list-inside list-decimal space-y-1 leading-6 text-muted-foreground">
+              <li>In Google Cloud Console, enable the Gmail API and create an OAuth client for a Web application.</li>
+              <li>Add the redirect URI below to the OAuth client and configure the OAuth consent screen.</li>
+              <li>Save the OAuth client ID and secret below, then connect your mailbox.</li>
+            </ol>
+            <p className="mt-3 text-muted-foreground">
+              Support Hub requests <code>gmail.readonly</code> to read messages and attachments and <code>gmail.send</code> to reply.
+              Google treats <code>gmail.readonly</code> as restricted. Production use with external workspaces requires OAuth
+              verification and may require a security assessment.
+            </p>
+            <p className="mt-3 text-muted-foreground">OAuth redirect URI</p>
+            <code suppressHydrationWarning className="mt-1 block break-all text-foreground">{redirectUri}</code>
+          </>
+        )}
+      </div>
+
+      <form className="flex flex-col gap-3" onSubmit={saveCredentials}>
+        {provider === "microsoft" ? (
+          <div className="space-y-1">
+            <Label htmlFor="mailbox-tenant-id">Tenant ID (required for app access)</Label>
+            <Input id="mailbox-tenant-id" value={tenantId} placeholder={hints.microsoft.tenantId ?? undefined} onChange={(event) => setTenantId(event.target.value)} />
+            {hints.microsoft.tenantId ? <p className="text-muted-foreground">Leave blank to keep the current value.</p> : null}
+          </div>
         ) : null}
-        <p className="mt-3 text-muted-foreground">OAuth redirect URI</p>
-        <code className="mt-1 block break-all text-foreground">{redirectUri}</code>
-      </div>
+        <div className="space-y-1">
+          <Label htmlFor="mailbox-client-id">Client ID</Label>
+          <Input id="mailbox-client-id" value={clientId} placeholder={hints[provider].clientId ?? undefined} onChange={(event) => setClientId(event.target.value)} />
+          {hints[provider].clientId ? <p className="text-muted-foreground">Leave blank to keep the current value.</p> : null}
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor="mailbox-client-secret">Client secret</Label>
+          <Input id="mailbox-client-secret" type="password" value={clientSecret} onChange={(event) => setClientSecret(event.target.value)} />
+          {configured[provider] ? <p className="text-muted-foreground">Leave blank to keep the current value.</p> : null}
+        </div>
+        <div className="flex items-center gap-3">
+          <Button type="submit" disabled={pending !== null}>{pending === "save" ? "Saving…" : "Save credentials"}</Button>
+          {saved ? <span role="status" className="text-sm text-muted-foreground">Saved.</span> : null}
+        </div>
+      </form>
 
-      <Input placeholder="OAuth client ID" value={clientId} onChange={(event) => setClientId(event.target.value)} />
-      <Input
-        placeholder="OAuth client secret"
-        type="password"
-        value={clientSecret}
-        onChange={(event) => setClientSecret(event.target.value)}
-      />
-      <div className="flex items-center gap-3">
-        <Button onClick={handleSaveCredentials} disabled={saving}>
-          {saving ? "Saving..." : "Save credentials"}
-        </Button>
-        {saved ? <span className="text-sm text-muted-foreground">Saved.</span> : null}
-        {error ? <span className="text-sm text-destructive">{error}</span> : null}
-      </div>
-
-      {canConnect ? (
-        <a href={`/api/integrations/mailbox/connect?provider=${provider}`}>
-          <Button>Connect {PROVIDER_LABELS[provider]} mailbox</Button>
-        </a>
+      {provider === "microsoft" ? (
+        <>
+          <section className="space-y-3 border-t pt-4">
+            <h2 className="font-medium">Sign in with Microsoft</h2>
+            <p className="text-sm text-muted-foreground">
+              Reads your mailbox and shared mailboxes you can open in Outlook. If your sign-in expires, sign in again here.
+            </p>
+            {configured.microsoft ? (
+              <a className={buttonVariants()} href={microsoftSignIn}>Sign in with Microsoft</a>
+            ) : <p className="text-sm text-muted-foreground">Save Microsoft credentials to enable sign-in.</p>}
+            <form className="space-y-2" onSubmit={(event) => addMailbox(event, "delegated")}>
+              <Label htmlFor="shared-mailbox-address">Shared mailbox email address</Label>
+              <Input id="shared-mailbox-address" name="mailboxAddress" type="email" required maxLength={254} />
+              <Button type="submit" variant="outline" disabled={!hasMicrosoftSignIn || pending !== null}>
+                {pending === "delegated" ? "Verifying access…" : "Add shared mailbox"}
+              </Button>
+            </form>
+          </section>
+          <section className="space-y-3 border-t pt-4">
+            <h2 className="font-medium">App access (admin consent)</h2>
+            <p className="text-sm text-muted-foreground">
+              Requires admin consent for Microsoft Graph Application permissions <code>Mail.Read</code> and <code>Mail.Send</code>,
+              plus a Tenant ID. Works in the background with no sign-in.
+            </p>
+            <form className="space-y-2" onSubmit={(event) => addMailbox(event, "application")}>
+              <Label htmlFor="mailbox-address">Mailbox email address</Label>
+              <Input id="mailbox-address" name="mailboxAddress" type="email" required maxLength={254} />
+              <Button type="submit" variant="outline" disabled={!configured.microsoftApplication || pending !== null}>
+                {pending === "application" ? "Verifying access…" : "Add app access mailbox"}
+              </Button>
+            </form>
+          </section>
+        </>
+      ) : configured.google ? (
+        <div>
+          {/* eslint-disable-next-line @next/next/no-html-link-for-pages -- OAuth needs a full navigation to the provider. */}
+          <a className={buttonVariants()} href="/api/integrations/mailbox/connect?provider=google">Connect Google Workspace mailbox</a>
+        </div>
       ) : null}
     </div>
   );

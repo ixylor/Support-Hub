@@ -3,9 +3,9 @@ import { and, eq } from "drizzle-orm";
 import { auth } from "@/lib/auth/server";
 import { db } from "@/lib/db/client";
 import { attachments, mailboxConnections, ticketMessages, tickets } from "@/lib/db/schema";
-import { getSecret } from "@/lib/secrets/store";
-import { getDecryptedRefreshToken } from "@/lib/mailbox/connection";
-import { clientIdSecretKey, clientSecretSecretKey } from "@/lib/mailbox/oauth-credentials";
+import { getAccessToken } from "@/lib/mailbox/access-token";
+import { getActiveConnectionForMailbox } from "@/lib/mailbox/connection";
+import { MailboxCredentialsError } from "@/lib/mailbox/errors";
 import { getMailProvider } from "@/lib/ingestion/providers";
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -45,8 +45,7 @@ export async function GET(
       contentType: attachments.contentType,
       sizeBytes: attachments.sizeBytes,
       providerMessageId: ticketMessages.providerMessageId,
-      mailboxConnectionId: mailboxConnections.id,
-      provider: mailboxConnections.provider,
+      mailbox: mailboxConnections,
     })
     .from(attachments)
     .innerJoin(ticketMessages, eq(ticketMessages.id, attachments.ticketMessageId))
@@ -61,21 +60,16 @@ export async function GET(
   if (!attachment) return notFound();
 
   try {
-    const clientId = await getSecret(clientIdSecretKey(attachment.provider));
-    const clientSecret = await getSecret(clientSecretSecretKey(attachment.provider));
-    if (!clientId || !clientSecret) {
-      return NextResponse.json({ error: "Mailbox OAuth credentials are unavailable." }, { status: 503 });
-    }
-
-    const provider = getMailProvider(attachment.provider);
-    const refreshToken = await getDecryptedRefreshToken(attachment.mailboxConnectionId);
-    const accessToken = await provider.refreshAccessToken(clientId, clientSecret, refreshToken);
+    const mailbox = await getActiveConnectionForMailbox(attachment.mailbox);
+    if (!mailbox) return NextResponse.json({ error: "The attachment's mailbox is disconnected." }, { status: 503 });
+    const provider = getMailProvider(mailbox.provider);
+    const accessToken = await getAccessToken(mailbox);
     let providerAttachmentId = attachment.providerAttachmentId;
     if (!providerAttachmentId) {
       // Backfill references for attachments ingested before live retrieval was
       // introduced, using the metadata already kept for attachment history.
       if (!provider.listAttachments) return notFound();
-      const candidates = (await provider.listAttachments(accessToken, attachment.providerMessageId))
+      const candidates = (await provider.listAttachments(accessToken, attachment.providerMessageId, mailbox.mailboxAddress))
         .filter((candidate) => candidate.filename === attachment.filename)
         .filter((candidate) => candidate.contentType === attachment.contentType)
         .filter((candidate) => !attachment.sizeBytes || candidate.sizeBytes === attachment.sizeBytes);
@@ -91,7 +85,7 @@ export async function GET(
       id: providerAttachmentId,
       filename: attachment.filename,
       contentType: attachment.contentType,
-    });
+    }, mailbox.mailboxAddress);
 
     const mimeType = attachment.contentType.split(";")[0]?.trim().toLowerCase() ?? "";
     const disposition = INLINE_CONTENT_TYPES.has(mimeType) ? "inline" : "attachment";
@@ -108,6 +102,9 @@ export async function GET(
       },
     });
   } catch (error) {
+    if (error instanceof MailboxCredentialsError) {
+      return NextResponse.json({ error: "Mailbox credentials are unavailable." }, { status: 503 });
+    }
     console.error(`Live attachment fetch failed for ${attachmentId}:`, error);
     return NextResponse.json(
       { error: "The attachment could not be fetched from the mailbox." },

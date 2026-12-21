@@ -8,13 +8,14 @@ import {
   llmLogs,
   ticketApprovals,
   ticketMessages,
+  ticketSendAttempts,
   tickets,
   workflowSettings,
 } from "@/lib/db/schema";
 import { addInboundMessage, createTestTicket } from "@/lib/test-helpers/tickets";
 import { createTestUser } from "@/lib/test-helpers/users";
 import type { ChatClient } from "@/lib/ai/chat";
-import type { MailTransport } from "@/lib/mail/transport";
+import type { MailTransport, SentMessage } from "@/lib/mail/transport";
 import { compileWorkflowGraph } from "./graph";
 import { decideApproval, getPendingApproval, type Verdict } from "./approvals";
 import { TicketMailboxNotFoundError } from "./nodes/send";
@@ -60,7 +61,7 @@ function fakeChat(responses: Record<string, unknown | unknown[]>): ChatClient {
 // hits the same thing).
 let messageSequence = 0;
 
-function fakeTransport(): MailTransport & { sent: { bodyText: string }[] } {
+function fakeTransport(delivery: SentMessage["delivery"] = "sent"): MailTransport & { sent: { bodyText: string }[] } {
   const sent: { bodyText: string }[] = [];
   return {
     sent,
@@ -68,6 +69,7 @@ function fakeTransport(): MailTransport & { sent: { bodyText: string }[] } {
       sent.push({ bodyText: message.bodyText });
       messageSequence += 1;
       return {
+        delivery,
         messageIdHeader: `<out-${messageSequence}@mail.example.test>`,
         providerMessageId: `<out-${messageSequence}@mail.example.test>`,
       };
@@ -380,6 +382,33 @@ describe("workflow graph", () => {
     const [ticket] = await db.select().from(tickets).where(eq(tickets.id, ticketId));
     expect(ticket.status).toBe("waiting_on_customer");
     expect(await getPendingApproval(ticketId)).toBeNull();
+  });
+
+  it.each(["need_info", "answer"])("keeps the ticket open after drafting an Outlook %s reply", async (action) => {
+    const transport = fakeTransport("drafted");
+    const { graph, config } = await run(
+      fakeChat({
+        triage: GENUINE,
+        router: { action, reason: "support request", confidence: 0.9 },
+        question: { body: "Which error message do you see?", confidence: 0.9 },
+        draft: { body: "Reset your password.", citedChunkIds: [], confidence: 0.9 },
+      }),
+      transport,
+    );
+
+    await graph.invoke({ ticketId, graphThreadId: `thread-${ticketId}` }, config);
+    const result = await resumeApproval(graph, config, {
+      decision: "approve", editedBody: null, feedback: null, overrideAction: null,
+    });
+    expect(result.endReason).toBe("draft saved in Outlook");
+    expect(transport.sent).toHaveLength(1);
+    expect(await getPendingApproval(ticketId)).toBeNull();
+    const [ticket] = await db.select().from(tickets).where(eq(tickets.id, ticketId));
+    expect(ticket.status).toBe("approved");
+    const [attempt] = await db.select().from(ticketSendAttempts).where(eq(ticketSendAttempts.ticketId, ticketId));
+    expect(attempt).toMatchObject({ status: "drafted", delivery: "drafted" });
+    const [message] = await db.select().from(ticketMessages).where(eq(ticketMessages.approvalId, attempt.approvalId));
+    expect(message).toMatchObject({ delivery: "drafted", providerMessageId: attempt.providerMessageId });
   });
 
   it("a fourth info round escalates instead of asking again", async () => {

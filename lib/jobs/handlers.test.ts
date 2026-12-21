@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { JobWithMetadata } from "pg-boss";
+import type { JobWithMetadata, PgBoss } from "pg-boss";
 import { eq } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { kbEntries, tickets } from "@/lib/db/schema";
@@ -9,7 +9,7 @@ import * as embeddings from "@/lib/ai/embeddings";
 import { createTestTicket } from "@/lib/test-helpers/tickets";
 import { getBoss, stopBoss } from "./boss";
 import { QUEUES, RETRY_OPTIONS, type JobPayloads } from "./queues";
-import { handleKbProcessJob, handleWorkflowRunJob } from "./handlers";
+import { handleKbProcessJob, handleWorkflowRunJob, registerHandlers } from "./handlers";
 
 const workflowMocks = vi.hoisted(() => ({
   startWorkflowRun: vi.fn(),
@@ -17,6 +17,19 @@ const workflowMocks = vi.hoisted(() => ({
 }));
 
 vi.mock("@/lib/workflow/run", () => workflowMocks);
+
+it("registers the drainable handlers with retry metadata and no mailbox worker", async () => {
+  const work = vi.fn();
+  await registerHandlers({ work } as unknown as PgBoss);
+  expect(work.mock.calls.map(([queue]) => queue)).toEqual([
+    QUEUES.kbProcess, QUEUES.workflowRun, QUEUES.workflowResume,
+  ]);
+  for (const [, options] of work.mock.calls) {
+    expect(options).toEqual({ batchSize: 1, includeMetadata: true });
+  }
+  await work.mock.calls[2][2]([{ data: { approvalId: "approval-id" } }]);
+  expect(workflowMocks.resumeWorkflowRun).toHaveBeenCalledWith("approval-id");
+});
 
 // Exercises the kb.process handler together with a real pg-boss queue, which
 // is the coverage gap that let a retryable failure get stuck at `processing`

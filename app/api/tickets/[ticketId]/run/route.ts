@@ -4,6 +4,7 @@ import { auth } from "@/lib/auth/server";
 import { db } from "@/lib/db/client";
 import { ticketApprovals, ticketMessages, tickets } from "@/lib/db/schema";
 import { enqueue } from "@/lib/jobs/boss";
+import { drainAfterResponse } from "@/lib/jobs/after-response";
 import { QUEUES } from "@/lib/jobs/queues";
 
 export async function POST(
@@ -57,5 +58,6 @@ export async function POST(
   }
 
   await enqueue(QUEUES.workflowRun, { ticketId, trigger: "manual" });
+  drainAfterResponse();
   return NextResponse.json({ ok: true });
 }

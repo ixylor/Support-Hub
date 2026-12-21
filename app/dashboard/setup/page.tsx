@@ -12,7 +12,7 @@ import {
 import type { LucideIcon } from "lucide-react";
 import { auth } from "@/lib/auth/server";
 import { getAzureCredentials, getActiveDeployment } from "@/lib/ai/config";
-import { getActiveMailboxConnection } from "@/lib/mailbox/connection";
+import { getMailboxReadiness, listMailboxConnections } from "@/lib/mailbox/connection";
 import { getWorkflowSettings } from "@/lib/workflow/settings";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -33,12 +33,13 @@ export default async function SetupPage() {
     redirect("/dashboard");
   }
 
-  const [azure, chat, mailbox, workflow] = await Promise.all([
+  const [azure, chat, mailboxes, workflow] = await Promise.all([
     getAzureCredentials(),
     getActiveDeployment("chat"),
-    getActiveMailboxConnection(),
+    listMailboxConnections(),
     getWorkflowSettings(),
   ]);
+  const mailbox = getMailboxReadiness(mailboxes);
 
   const workflowReady =
     workflow.isEnabled &&
@@ -56,9 +57,9 @@ export default async function SetupPage() {
     },
     {
       label: "Support mailbox",
-      description: "Connect the inbox that receives customer requests.",
+      description: mailbox.description,
       href: "/dashboard/settings/integrations",
-      ready: Boolean(mailbox),
+      ready: mailbox.ready,
       icon: Cable,
     },
     {

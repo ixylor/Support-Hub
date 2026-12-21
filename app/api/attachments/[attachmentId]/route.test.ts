@@ -6,12 +6,15 @@ import { eq } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { attachments, mailboxConnections, ticketMessages, tickets } from "@/lib/db/schema";
 import { user } from "@/lib/auth/schema";
+import { getAccessToken } from "@/lib/mailbox/access-token";
+import { MailboxCredentialsError } from "@/lib/mailbox/errors";
 
 const TEST_DIR = "./storage/attachments-route-test";
 
 vi.mock("@/lib/auth/server", () => ({
   auth: { api: { getSession: vi.fn() } },
 }));
+vi.mock("@/lib/mailbox/access-token", () => ({ getAccessToken: vi.fn() }));
 
 function params(attachmentId: string) {
   return { params: Promise.resolve({ attachmentId }) };
@@ -74,10 +77,10 @@ describe("GET /api/attachments/[attachmentId]", () => {
       .insert(mailboxConnections)
       .values({
         provider: "microsoft",
-        mailboxAddress: "support@example.com",
-        encryptedRefreshToken: "unused-in-this-test",
+        mailboxAddress: "attachments-support@example.com",
+        authMode: "application",
         connectedByUserId: seedUser.id,
-        status: "disconnected",
+        status: "active",
       })
       .returning({ id: mailboxConnections.id });
     connectionId = connection.id;
@@ -110,7 +113,7 @@ describe("GET /api/attachments/[attachmentId]", () => {
 
   beforeEach(() => {
     vi.stubEnv("ATTACHMENTS_DIR", TEST_DIR);
-    vi.resetModules();
+    vi.mocked(getAccessToken).mockRejectedValue(new MailboxCredentialsError("Missing credentials"));
   });
 
   afterAll(async () => {
@@ -125,6 +128,7 @@ describe("GET /api/attachments/[attachmentId]", () => {
 
   afterEach(async () => {
     vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
     vi.clearAllMocks();
     await db.delete(attachments).where(eq(attachments.ticketMessageId, messageId));
     if (existsSync(TEST_DIR)) {
@@ -167,10 +171,11 @@ describe("GET /api/attachments/[attachmentId]", () => {
     const { auth } = await import("@/lib/auth/server");
     vi.mocked(auth.api.getSession).mockResolvedValue({ user: { id: adminId, role: "admin" } } as never);
 
-    const dir = resolve(TEST_DIR, messageId);
-    await mkdir(dir, { recursive: true });
-    const filePath = resolve(dir, "photo.png");
-    await writeFile(filePath, Buffer.from("fake-png-bytes"));
+    vi.mocked(getAccessToken).mockResolvedValue("test-app-token");
+    const fetchMock = vi.fn().mockResolvedValue(Response.json({
+      contentBytes: Buffer.from("fake-png-bytes").toString("base64"),
+    }));
+    vi.stubGlobal("fetch", fetchMock);
 
     const [attachment] = await db
       .insert(attachments)
@@ -186,7 +191,14 @@ describe("GET /api/attachments/[attachmentId]", () => {
     const { GET } = await import("./route");
     const response = await GET(new Request("http://localhost/api/attachments/x"), params(attachment.id));
 
-    expect(response.status).toBe(503);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-disposition")).toMatch(/^inline/);
+    expect(await response.text()).toBe("fake-png-bytes");
+    expect(getAccessToken).toHaveBeenCalledWith(expect.objectContaining({ id: connectionId, authMode: "application" }));
+    expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringMatching(/^https:\/\/graph\.microsoft\.com\/v1\.0\/users\/attachments-support%40example\.com\/messages\/.*\/attachments\/provider-attachment-id$/),
+      expect.anything()
+    );
   });
 
   it("reports when mailbox credentials are unavailable for an HTML attachment", async () => {
@@ -277,9 +289,6 @@ describe("GET /api/attachments/[attachmentId]", () => {
 
     const dir = resolve(TEST_DIR, messageId);
     await mkdir(dir, { recursive: true });
-    const filePath = resolve(dir, "gone.txt");
-    // Note: never written to disk.
-
     const [attachment] = await db
       .insert(attachments)
       .values({

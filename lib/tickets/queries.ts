@@ -40,6 +40,7 @@ export type TicketAttachment = {
 export type TicketMessageWithAttachments = {
   id: string;
   direction: (typeof ticketMessages.direction.enumValues)[number];
+  delivery: (typeof ticketMessages.$inferSelect)["delivery"];
   senderEmail: string;
   body: string;
   sentAt: Date;
@@ -48,6 +49,7 @@ export type TicketMessageWithAttachments = {
 
 export type TicketWithMessages = {
   id: string;
+  mailboxConnectionId: string;
   subject: string;
   requesterEmail: string;
   status: (typeof tickets.status.enumValues)[number];
@@ -150,6 +152,7 @@ export async function getTicketWithMessages(
   const [ticket] = await db
     .select({
       id: tickets.id,
+      mailboxConnectionId: tickets.mailboxConnectionId,
       subject: tickets.subject,
       requesterEmail: tickets.requesterEmail,
       status: tickets.status,
@@ -199,6 +202,7 @@ export async function getTicketWithMessages(
 
   return {
     id: ticket.id,
+    mailboxConnectionId: ticket.mailboxConnectionId,
     subject: ticket.subject,
     requesterEmail: ticket.requesterEmail,
     status: ticket.status,
@@ -210,6 +214,7 @@ export async function getTicketWithMessages(
     messages: messages.map((message) => ({
       id: message.id,
       direction: message.direction,
+      delivery: message.delivery,
       senderEmail: message.senderEmail,
       body: message.body,
       sentAt: message.sentAt,

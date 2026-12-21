@@ -54,7 +54,7 @@ async function seedTickets(
     .values({
       provider: "microsoft",
       mailboxAddress: "support@example.com",
-      encryptedRefreshToken: "unused-in-this-test",
+      authMode: "application",
       connectedByUserId: connectedBy,
       status: "disconnected",
     })

@@ -12,26 +12,31 @@ import {
   uniqueIndex,
   customType,
   jsonb,
+  check,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 import { user } from "@/lib/auth/schema";
 
 export const mailboxProviderEnum = pgEnum("mailbox_provider", ["microsoft", "google"]);
+export const mailboxAuthModeEnum = pgEnum("mailbox_auth_mode", ["delegated", "application"]);
+export const mailboxSendModeEnum = pgEnum("mailbox_send_mode", ["send", "draft"]);
+export const messageDeliveryEnum = pgEnum("message_delivery", ["sent", "drafted"]);
 export const mailboxStatusEnum = pgEnum("mailbox_status", [
   "active",
   "disconnected",
   "error",
 ]);
 
-// A single shared team mailbox connected via Microsoft Graph OAuth.
-// Not designed for per-agent mailboxes — see Foundation spec.
 export const mailboxConnections = pgTable(
   "mailbox_connections",
   {
     id: uuid("id").primaryKey().defaultRandom(),
     provider: mailboxProviderEnum("provider").notNull(),
     mailboxAddress: text("mailbox_address").notNull(),
-    encryptedRefreshToken: text("encrypted_refresh_token").notNull(),
+    authMode: mailboxAuthModeEnum("auth_mode").notNull().default("delegated"),
+    sendMode: mailboxSendModeEnum("send_mode").notNull().default("send"),
+    delegatedVia: text("delegated_via"),
+    encryptedRefreshToken: text("encrypted_refresh_token"),
     connectedByUserId: text("connected_by_user_id")
       .notNull()
       .references(() => user.id),
@@ -39,6 +44,8 @@ export const mailboxConnections = pgTable(
     // Opaque per-provider checkpoint (an ISO timestamp of the last message
     // ingested) so polling resumes without re-scanning the whole inbox.
     syncCursor: text("sync_cursor"),
+    lastPolledAt: timestamp("last_polled_at", { withTimezone: true }),
+    lastError: text("last_error"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
@@ -46,10 +53,12 @@ export const mailboxConnections = pgTable(
       .$onUpdate(() => new Date()),
   },
   (table) => [
-    // At most one mailbox is ever "active" — same one-row-per-key trick as
-    // ai_deployments_one_active_per_role.
-    uniqueIndex("mailbox_connections_one_active")
-      .on(table.status)
+    check(
+      "mailbox_connections_delegated_token",
+      sql`${table.authMode} <> 'delegated' OR ${table.encryptedRefreshToken} IS NOT NULL`
+    ),
+    uniqueIndex("mailbox_connections_active_address")
+      .on(table.provider, sql`lower(${table.mailboxAddress})`)
       .where(sql`${table.status} = 'active'`),
   ]
 );
@@ -161,6 +170,7 @@ export const ticketMessages = pgTable("ticket_messages", {
     .notNull()
     .references(() => tickets.id, { onDelete: "cascade" }),
   direction: messageDirectionEnum("direction").notNull(),
+  delivery: messageDeliveryEnum("delivery"),
   senderEmail: text("sender_email").notNull(),
   body: text("body").notNull(),
   providerMessageId: text("provider_message_id").notNull().unique(),
@@ -448,6 +458,7 @@ export const sendAttemptStatusEnum = pgEnum("send_attempt_status", [
   "sending",
   "sent",
   "failed",
+  "drafted",
 ]);
 
 // A claim, not a log. sendNode inserts this row BEFORE calling the mail
@@ -471,6 +482,7 @@ export const ticketSendAttempts = pgTable("ticket_send_attempts", {
   // unit test can exercise the claim without needing a real approval row.
   approvalId: uuid("approval_id").notNull().unique(),
   status: sendAttemptStatusEnum("status").notNull().default("sending"),
+  delivery: messageDeliveryEnum("delivery"),
   providerMessageId: text("provider_message_id"),
   messageIdHeader: text("message_id_header"),
   // Populated on failure so the ticket can show why nothing went out

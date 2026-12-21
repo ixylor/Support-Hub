@@ -13,6 +13,7 @@ export interface OutboundMessage {
 }
 
 export interface SentMessage {
+  delivery: "sent" | "drafted";
   messageIdHeader: string | null;
   // Provider id used for local message deduplication and audit records.
   providerMessageId: string;

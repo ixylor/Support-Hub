@@ -1,13 +1,19 @@
 import { randomUUID } from "node:crypto";
+import { and, eq } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { mailboxConnections, ticketMessages, tickets } from "@/lib/db/schema";
-import { encryptSecret } from "@/lib/secrets/crypto";
 import { createTestUser } from "./users";
 
-// mailbox_connections enforces one active row database-wide, so reuse
-// whatever is already there rather than racing the partial unique index.
 export async function ensureMailboxConnection(): Promise<string> {
-  const [existing] = await db.select({ id: mailboxConnections.id }).from(mailboxConnections).limit(1);
+  const mailboxAddress = "support@example.test";
+  const [existing] = await db.select({ id: mailboxConnections.id }).from(mailboxConnections)
+    .where(and(
+      eq(mailboxConnections.provider, "microsoft"),
+      eq(mailboxConnections.authMode, "application"),
+      eq(mailboxConnections.mailboxAddress, mailboxAddress),
+      eq(mailboxConnections.status, "active"),
+    ))
+    .limit(1);
   if (existing) return existing.id;
 
   const userId = await createTestUser();
@@ -15,8 +21,8 @@ export async function ensureMailboxConnection(): Promise<string> {
     .insert(mailboxConnections)
     .values({
       provider: "microsoft",
-      mailboxAddress: "support@example.test",
-      encryptedRefreshToken: encryptSecret("refresh-token"),
+      mailboxAddress,
+      authMode: "application",
       connectedByUserId: userId,
       status: "active",
     })

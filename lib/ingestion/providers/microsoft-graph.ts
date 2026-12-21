@@ -1,95 +1,135 @@
-import type { AttachmentRef, MailProvider, OAuthTokens, ProviderMessage } from "../provider";
+import { MailboxAccessError, MailboxRequestError } from "@/lib/mailbox/errors";
+import type { AttachmentRef, MailProvider, ProviderMessage } from "../provider";
 
 const GRAPH_BASE = "https://graph.microsoft.com/v1.0";
-const TOKEN_URL = "https://login.microsoftonline.com/common/oauth2/v2.0/token";
-const AUTHORIZE_URL = "https://login.microsoftonline.com/common/oauth2/v2.0/authorize";
-const SCOPE = "offline_access User.Read Mail.Read Mail.Send";
+const MESSAGE_LIMIT = 200;
+const REQUEST_TIMEOUT_MS = 15_000;
 
-function getAuthorizationUrl(clientId: string, redirectUri: string, state: string): string {
-  const params = new URLSearchParams({
-    client_id: clientId,
-    response_type: "code",
-    redirect_uri: redirectUri,
-    response_mode: "query",
-    scope: SCOPE,
-    state,
-  });
-  return `${AUTHORIZE_URL}?${params.toString()}`;
+export interface MicrosoftCredentials {
+  tenantId: string;
+  clientId: string;
+  clientSecret: string;
 }
 
-async function exchangeCodeForTokens(
-  clientId: string,
-  clientSecret: string,
-  code: string,
-  redirectUri: string
-): Promise<OAuthTokens> {
-  const response = await fetch(TOKEN_URL, {
+interface ApplicationToken {
+  value: string;
+  refreshAt: number;
+}
+
+let cached: { credentials: MicrosoftCredentials; token: Promise<ApplicationToken> } | undefined;
+
+export function microsoftOAuthUrl(tenantId: string | undefined, endpoint: "authorize" | "token"): string {
+  return `https://login.microsoftonline.com/${encodeURIComponent(tenantId || "organizations")}/oauth2/v2.0/${endpoint}`;
+}
+
+async function microsoftError(response: Response, operation: string, secret: string) {
+  const body = await response.json().catch(() => null) as {
+    error?: string | { code?: string; message?: string };
+    error_description?: string;
+  } | null;
+  const code = typeof body?.error === "string" ? body.error : body?.error?.code;
+  const detail = [
+    code,
+    typeof body?.error === "object" ? body.error?.message : body?.error_description,
+  ].filter((value): value is string => typeof value === "string").join(typeof body?.error === "object" ? ": " : " ");
+  const safeDetail = detail.replaceAll(secret, "[redacted]").replaceAll(encodeURIComponent(secret), "[redacted]");
+  const error = new MailboxRequestError(
+    `${operation} failed (${response.status})${safeDetail ? `: ${safeDetail}` : ""}`, response.status
+  );
+  return { code, error };
+}
+
+async function requestApplicationToken({ tenantId, clientId, clientSecret }: MicrosoftCredentials): Promise<ApplicationToken> {
+  const response = await fetch(microsoftOAuthUrl(tenantId, "token"), {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({
-      grant_type: "authorization_code",
-      code,
-      redirect_uri: redirectUri,
+      grant_type: "client_credentials",
+      scope: "https://graph.microsoft.com/.default",
       client_id: clientId,
       client_secret: clientSecret,
-      scope: SCOPE,
     }),
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    redirect: "error",
   });
   if (!response.ok) {
-    throw new Error(`Microsoft token exchange failed: ${response.status}`);
+    const { code, error } = await microsoftError(response, "Microsoft token request", clientSecret);
+    if (error.status === 401 || error.status === 403 ||
+        (error.status === 400 && ["invalid_client", "invalid_grant", "invalid_request", "invalid_scope", "unauthorized_client", "invalid_resource"].includes(code ?? ""))) {
+      throw new MailboxAccessError(error.message);
+    }
+    throw error;
   }
-  const { refresh_token, access_token } = (await response.json()) as {
-    refresh_token: string;
-    access_token: string;
-  };
-
-  const profileResponse = await fetch(`${GRAPH_BASE}/me`, {
-    headers: { Authorization: `Bearer ${access_token}` },
-  });
-  if (!profileResponse.ok) {
-    throw new Error(`Microsoft profile lookup failed: ${profileResponse.status}`);
+  const body = await response.json().catch(() => null) as { access_token?: unknown; expires_in?: unknown } | null;
+  const { access_token, expires_in } = body ?? {};
+  if (typeof access_token !== "string" || !access_token || typeof expires_in !== "number" ||
+      !Number.isFinite(expires_in) || expires_in <= 0) {
+    throw new Error("Microsoft returned an invalid application token response.");
   }
-  const profile = (await profileResponse.json()) as { mail?: string; userPrincipalName: string };
-
-  return { refreshToken: refresh_token, mailboxAddress: profile.mail ?? profile.userPrincipalName };
+  const lifetimeMs = expires_in * 1000;
+  return { value: access_token, refreshAt: Date.now() + lifetimeMs - Math.min(300_000, lifetimeMs / 2) };
 }
 
-async function refreshAccessToken(
-  clientId: string,
-  clientSecret: string,
-  refreshToken: string
-): Promise<string> {
-  const response = await fetch(TOKEN_URL, {
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({
-      grant_type: "refresh_token",
-      refresh_token: refreshToken,
-      client_id: clientId,
-      client_secret: clientSecret,
-      scope: SCOPE,
-    }),
+export async function getMicrosoftAccessToken(credentials: MicrosoftCredentials): Promise<string> {
+  const previous = cached;
+  if (previous && previous.credentials.tenantId === credentials.tenantId &&
+      previous.credentials.clientId === credentials.clientId &&
+      previous.credentials.clientSecret === credentials.clientSecret) {
+    const token = await previous.token;
+    if (Date.now() < token.refreshAt) return token.value;
+    if (cached !== previous) return getMicrosoftAccessToken(credentials);
+  }
+  const token = requestApplicationToken(credentials);
+  cached = { credentials, token };
+  try {
+    return (await token).value;
+  } catch (error) {
+    if (cached?.token === token) cached = undefined;
+    throw error;
+  }
+}
+
+export function graphMailboxUrl(mailboxAddress: string, path: string): string {
+  return `${GRAPH_BASE}/users/${encodeURIComponent(mailboxAddress)}${path}`;
+}
+
+export async function graphRequest(
+  url: string, accessToken: string, operation: string, init?: RequestInit
+): Promise<Response> {
+  const headers = new Headers(init?.headers);
+  headers.set("Authorization", `Bearer ${accessToken}`);
+  const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+  const response = await fetch(url, {
+    ...init,
+    headers,
+    redirect: "error",
+    signal: init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout,
   });
   if (!response.ok) {
-    throw new Error(`Microsoft token refresh failed: ${response.status}`);
+    const { error } = await microsoftError(response, `Microsoft Graph ${operation}`, accessToken);
+    throw error;
   }
-  const { access_token } = (await response.json()) as { access_token: string };
-  return access_token;
+  return response;
+}
+
+export async function verifyMicrosoftMailbox(accessToken: string, mailboxAddress: string): Promise<void> {
+  await graphRequest(graphMailboxUrl(mailboxAddress, "/mailFolders/inbox?$select=id"), accessToken, "mailbox check");
 }
 
 function stripHtml(html: string): string {
   return html.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
 }
 
-async function listAttachments(accessToken: string, messageId: string): Promise<AttachmentRef[]> {
-  const response = await fetch(
-    `${GRAPH_BASE}/me/messages/${encodeURIComponent(messageId)}/attachments?$select=id,name,contentType,size`,
-    { headers: { Authorization: `Bearer ${accessToken}` } }
+async function listAttachments(
+  accessToken: string, messageId: string, mailboxAddress: string, signal?: AbortSignal
+): Promise<AttachmentRef[]> {
+  const response = await graphRequest(
+    graphMailboxUrl(mailboxAddress, `/messages/${encodeURIComponent(messageId)}/attachments?$select=id,name,contentType,size`),
+    accessToken,
+    "attachment list",
+    { signal }
   );
-  if (!response.ok) {
-    throw new Error(`Microsoft Graph attachment list failed: ${response.status}`);
-  }
-  const data = (await response.json()) as {
+  const data = await response.json() as {
     value: Array<{ id: string; name: string; contentType: string; size?: number }>;
   };
   return data.value.map((item) => ({
@@ -100,70 +140,93 @@ async function listAttachments(accessToken: string, messageId: string): Promise<
   }));
 }
 
-async function getNewMessages(accessToken: string, cursor: string | null) {
-  const since = cursor ?? new Date(0).toISOString();
-  const filter = encodeURIComponent(`receivedDateTime gt ${since}`);
-  const url = `${GRAPH_BASE}/me/mailFolders/inbox/messages?$filter=${filter}&$orderby=receivedDateTime asc&$top=50&$select=id,conversationId,from,subject,body,receivedDateTime,internetMessageHeaders`;
+interface GraphMessage {
+  id: string;
+  conversationId: string;
+  from?: { emailAddress?: { address?: string } };
+  sender?: { emailAddress?: { address?: string } };
+  subject: string;
+  body: { content: string };
+  receivedDateTime: string;
+  internetMessageHeaders?: Array<{ name: string; value: string }>;
+}
 
-  const response = await fetch(url, { headers: { Authorization: `Bearer ${accessToken}` } });
-  if (!response.ok) {
-    throw new Error(`Microsoft Graph message list failed: ${response.status}`);
-  }
-  const data = (await response.json()) as {
-    value: Array<{
-      id: string;
-      conversationId: string;
-      from: { emailAddress: { address: string } };
-      subject: string;
-      body: { content: string };
-      receivedDateTime: string;
-      internetMessageHeaders?: Array<{ name: string; value: string }>;
-    }>;
-  };
+interface GraphCursor {
+  receivedAt: string;
+  processedIds: string[];
+}
 
+async function getNewMessages(accessToken: string, cursor: string | null, mailboxAddress: string, signal?: AbortSignal) {
+  const checkpoint = cursor?.startsWith("{") ? JSON.parse(cursor) as GraphCursor : null;
+  const since = checkpoint?.receivedAt ?? cursor ?? new Date(0).toISOString();
+  // Graph can return several messages with the same timestamp, including at a page boundary.
+  const filter = encodeURIComponent(`receivedDateTime ${checkpoint ? "ge" : "gt"} ${since}`);
+  const seen = new Set(checkpoint?.processedIds);
+  const base = graphMailboxUrl(mailboxAddress, "/mailFolders/inbox/messages");
+  let url: string | undefined = `${base}?$filter=${filter}&$orderby=receivedDateTime asc&$top=50&$select=id,conversationId,from,sender,subject,body,receivedDateTime,internetMessageHeaders`;
   const messages: ProviderMessage[] = [];
-  for (const item of data.value) {
-    const header = (name: string) =>
-      item.internetMessageHeaders?.find((entry) => entry.name.toLowerCase() === name.toLowerCase())?.value ?? null;
-    messages.push({
-      providerMessageId: item.id,
-      providerThreadId: item.conversationId,
-      senderEmail: item.from.emailAddress.address,
-      subject: item.subject,
-      bodyText: stripHtml(item.body.content),
-      sentAt: new Date(item.receivedDateTime),
-      attachments: await listAttachments(accessToken, item.id),
-      messageIdHeader: header("Message-ID"),
-      inReplyToHeader: header("In-Reply-To"),
-    });
-  }
+  const pages = new Set<string>();
+  let nextCursor = cursor ?? since;
+  let receivedAt = since;
+  let processedIds = [...seen];
 
-  const nextCursor = data.value.length > 0 ? data.value[data.value.length - 1].receivedDateTime : since;
+  while (url && messages.length < MESSAGE_LIMIT) {
+    if (pages.has(url)) throw new Error("Microsoft Graph repeated a message pagination URL.");
+    pages.add(url);
+    const response = await graphRequest(url, accessToken, "message list", { signal });
+    const page = await response.json() as { value: GraphMessage[]; "@odata.nextLink"?: string };
+    const items = page.value.filter((item) => !seen.has(item.id)).slice(0, MESSAGE_LIMIT - messages.length);
+    for (let start = 0; start < items.length; start += 8) {
+      const batch = items.slice(start, start + 8);
+      const fetched = await Promise.all(batch.map(async (item) => {
+        const header = (name: string) =>
+          item.internetMessageHeaders?.find((entry) => entry.name.toLowerCase() === name)?.value ?? null;
+        return {
+          providerMessageId: item.id,
+          providerThreadId: item.conversationId,
+          senderEmail: item.from?.emailAddress?.address ?? item.sender?.emailAddress?.address ?? "",
+          subject: item.subject,
+          bodyText: stripHtml(item.body.content),
+          sentAt: new Date(item.receivedDateTime),
+          attachments: await listAttachments(accessToken, item.id, mailboxAddress, signal),
+          messageIdHeader: header("message-id"),
+          inReplyToHeader: header("in-reply-to"),
+          referencesHeader: header("references"),
+        };
+      }));
+      for (const [index, message] of fetched.entries()) {
+        const timestamp = batch[index].receivedDateTime;
+        if (timestamp !== receivedAt) processedIds = [];
+        receivedAt = timestamp;
+        processedIds.push(message.providerMessageId);
+        seen.add(message.providerMessageId);
+        nextCursor = JSON.stringify({ receivedAt, processedIds } satisfies GraphCursor);
+        messages.push({ ...message, syncCursor: nextCursor });
+      }
+    }
+    const nextLink: string | undefined = page["@odata.nextLink"];
+    if (nextLink && messages.length < MESSAGE_LIMIT) {
+      const next = new URL(nextLink);
+      if (next.origin !== new URL(GRAPH_BASE).origin) {
+        throw new Error("Microsoft Graph returned an invalid message pagination URL.");
+      }
+    }
+    url = nextLink;
+  }
 
   return { messages, nextCursor };
 }
 
 async function downloadAttachment(
-  accessToken: string,
-  providerMessageId: string,
-  attachment: AttachmentRef
+  accessToken: string, providerMessageId: string, attachment: AttachmentRef, mailboxAddress: string
 ): Promise<Buffer> {
-  const response = await fetch(
-    `${GRAPH_BASE}/me/messages/${encodeURIComponent(providerMessageId)}/attachments/${encodeURIComponent(attachment.id)}`,
-    { headers: { Authorization: `Bearer ${accessToken}` } }
+  const response = await graphRequest(
+    graphMailboxUrl(mailboxAddress, `/messages/${encodeURIComponent(providerMessageId)}/attachments/${encodeURIComponent(attachment.id)}`),
+    accessToken,
+    "attachment download"
   );
-  if (!response.ok) {
-    throw new Error(`Microsoft Graph attachment download failed: ${response.status}`);
-  }
-  const data = (await response.json()) as { contentBytes: string };
+  const data = await response.json() as { contentBytes: string };
   return Buffer.from(data.contentBytes, "base64");
 }
 
-export const microsoftGraphProvider: MailProvider = {
-  getAuthorizationUrl,
-  exchangeCodeForTokens,
-  refreshAccessToken,
-  getNewMessages,
-  listAttachments,
-  downloadAttachment,
-};
+export const microsoftGraphProvider = { getNewMessages, listAttachments, downloadAttachment } satisfies MailProvider;

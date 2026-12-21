@@ -1,7 +1,5 @@
-import { getSecret } from "@/lib/secrets/store";
-import { getActiveMailboxConnection, getDecryptedRefreshToken } from "@/lib/mailbox/connection";
-import { clientIdSecretKey, clientSecretSecretKey } from "@/lib/mailbox/oauth-credentials";
-import { googleWorkspaceProvider } from "@/lib/ingestion/providers/google-workspace";
+import { getAccessToken } from "@/lib/mailbox/access-token";
+import type { MailboxConnection } from "@/lib/mailbox/connection";
 import type { MailTransport, OutboundMessage, SentMessage } from "../transport";
 
 const GMAIL_BASE = "https://gmail.googleapis.com/gmail/v1/users/me";
@@ -38,32 +36,14 @@ function headerValue(headers: Array<{ name: string; value: string }> | undefined
   return headers?.find((header) => header.name.toLowerCase() === name.toLowerCase())?.value ?? null;
 }
 
-export function createGoogleWorkspaceTransport(): MailTransport {
-  async function accessToken(): Promise<string> {
-    const connection = await getActiveMailboxConnection();
-    if (!connection || connection.provider !== "google") {
-      throw new Error("Connect a Google Workspace mailbox before sending replies.");
-    }
-
-    const [clientId, clientSecret, refreshToken] = await Promise.all([
-      getSecret(clientIdSecretKey("google")),
-      getSecret(clientSecretSecretKey("google")),
-      getDecryptedRefreshToken(connection.id),
-    ]);
-    if (!clientId || !clientSecret) {
-      throw new Error("Google Workspace OAuth credentials are not configured.");
-    }
-
-    return googleWorkspaceProvider.refreshAccessToken(clientId, clientSecret, refreshToken);
-  }
-
+export function createGoogleWorkspaceTransport(connection: MailboxConnection): MailTransport {
   return {
     async send(message: OutboundMessage): Promise<SentMessage> {
       if (!message.threadId) {
         throw new Error("Cannot send a Google Workspace reply without its Gmail thread id.");
       }
 
-      const token = await accessToken();
+      const token = await getAccessToken(connection);
       const response = await fetch(`${GMAIL_BASE}/messages/send`, {
         method: "POST",
         headers: {
@@ -83,28 +63,33 @@ export function createGoogleWorkspaceTransport(): MailTransport {
           { headers: { Authorization: `Bearer ${token}` } }
         );
         if (!metadataResponse.ok) {
-          return { providerMessageId: sent.id, messageIdHeader: null };
+          return { providerMessageId: sent.id, messageIdHeader: null, delivery: "sent" };
         }
         const metadata = (await metadataResponse.json()) as {
           payload?: { headers?: Array<{ name: string; value: string }> };
         };
         return {
           providerMessageId: sent.id,
+          delivery: "sent",
           messageIdHeader: headerValue(metadata.payload?.headers, "Message-ID"),
         };
       } catch {
         // Sending already succeeded. A metadata read failure must not make the
         // caller retry or report the email itself as failed.
-        return { providerMessageId: sent.id, messageIdHeader: null };
+        return { providerMessageId: sent.id, messageIdHeader: null, delivery: "sent" };
       }
     },
 
     async verify(): Promise<void> {
-      const token = await accessToken();
+      const token = await getAccessToken(connection);
       const response = await fetch(`${GMAIL_BASE}/profile`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (!response.ok) throw new Error(`Gmail mailbox check failed: ${response.status}`);
+      const profile = await response.json() as { emailAddress: string };
+      if (profile.emailAddress.toLowerCase() !== connection.mailboxAddress.toLowerCase()) {
+        throw new Error("The Google Workspace credentials belong to a different mailbox.");
+      }
     },
   };
 }

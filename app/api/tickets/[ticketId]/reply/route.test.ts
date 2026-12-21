@@ -5,6 +5,9 @@ const mocks = vi.hoisted(() => ({
   getSession: vi.fn(),
   getTicketWithMessages: vi.fn(),
   runAgent: vi.fn(),
+  getMailTransport: vi.fn(),
+  select: vi.fn(),
+  insert: vi.fn(),
 }));
 
 vi.mock("@/lib/auth/server", () => ({
@@ -20,6 +23,8 @@ vi.mock("@/lib/workflow/run-agent", () => ({
 }));
 
 vi.mock("@/lib/ai/chat", () => ({ azureChatClient: vi.fn() }));
+vi.mock("@/lib/mail/transports", () => ({ getMailTransport: mocks.getMailTransport }));
+vi.mock("@/lib/db/client", () => ({ db: { select: mocks.select, insert: mocks.insert } }));
 
 function context(ticketId = "ticket-1") {
   return { params: Promise.resolve({ ticketId }) };
@@ -78,5 +83,34 @@ describe("POST /api/tickets/[ticketId]/reply", () => {
     expect(await response.json()).toEqual({
       error: "The draft agent returned no email body. Try drafting again.",
     });
+  });
+
+  it.each(["sent", "drafted"])("records a %s reply from the mailbox that received the ticket", async (delivery) => {
+    const send = vi.fn().mockResolvedValue({ providerMessageId: "outlook-id", messageIdHeader: null, delivery });
+    mocks.getMailTransport.mockResolvedValue({ send });
+    mocks.select
+      .mockReturnValueOnce({ from: () => ({ innerJoin: () => ({ where: async () => [{
+        subject: "Cannot sign in",
+        requesterEmail: "customer@example.test",
+        providerThreadId: "thread",
+        mailboxConnectionId: "personal-mailbox-id",
+        mailboxAddress: "personal@example.test",
+      }] }) }) })
+      .mockReturnValueOnce({ from: () => ({ where: () => ({ orderBy: async () => [{
+        direction: "inbound", providerMessageId: "received", messageIdHeader: "<original@example.test>",
+      }] }) }) });
+    const values = vi.fn().mockReturnValue({ returning: async () => [{ id: "reply-id" }] });
+    mocks.insert.mockReturnValue({ values });
+
+    const response = await POST(new Request("http://localhost/api/tickets/ticket-1/reply", {
+      method: "POST", body: JSON.stringify({ body: "Use the password reset link." }),
+    }), context());
+
+    expect(await response.json()).toEqual({ ok: true, messageId: "reply-id", delivery });
+    expect(mocks.getMailTransport).toHaveBeenCalledExactlyOnceWith("personal-mailbox-id");
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ replyToProviderMessageId: "received", threadId: "thread" }));
+    expect(values).toHaveBeenCalledWith(expect.objectContaining({
+      senderEmail: "personal@example.test", providerMessageId: "outlook-id", delivery,
+    }));
   });
 });

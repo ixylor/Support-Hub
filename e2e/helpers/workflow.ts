@@ -13,7 +13,7 @@ export async function seedTicketWithPendingSendApproval(connectedByUserId: strin
     .values({
       provider: "microsoft",
       mailboxAddress: `workflow-${crypto.randomUUID()}@example.com`,
-      encryptedRefreshToken: "unused-in-this-test",
+      authMode: "application",
       connectedByUserId,
       status: "disconnected",
     })

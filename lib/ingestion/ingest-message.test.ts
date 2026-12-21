@@ -3,7 +3,7 @@ import { eq } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { attachments, mailboxConnections, ticketMessages, tickets } from "@/lib/db/schema";
 import { auth } from "@/lib/auth/server";
-import type { MailProvider, ProviderMessage } from "./provider";
+import type { ProviderMessage } from "./provider";
 import { ingestMessage } from "./ingest-message";
 
 const workflowMocks = vi.hoisted(() => ({
@@ -28,14 +28,6 @@ function buildMessage(overrides: Partial<ProviderMessage> = {}): ProviderMessage
     ...overrides,
   };
 }
-
-const fakeProvider: MailProvider = {
-  getAuthorizationUrl: () => "",
-  exchangeCodeForTokens: async () => ({ refreshToken: "", mailboxAddress: "" }),
-  refreshAccessToken: async () => "access-token",
-  getNewMessages: async () => ({ messages: [], nextCursor: "" }),
-  downloadAttachment: vi.fn(async () => Buffer.from("attachment content")),
-};
 
 describe("ingestMessage", () => {
   let connectionId: string;
@@ -187,6 +179,31 @@ describe("ingestMessage", () => {
     await db.delete(mailboxConnections).where(eq(mailboxConnections.id, otherConnection.id));
   });
 
+  it("keeps a thread on its original ticket when the Microsoft mailbox reconnects in application mode", async () => {
+    const threadId = crypto.randomUUID();
+    await ingestMessage(connectionId, buildMessage({ providerThreadId: threadId }));
+    const [original] = await db.select().from(mailboxConnections).where(eq(mailboxConnections.id, connectionId));
+    const [replacement] = await db.insert(mailboxConnections).values({
+      provider: "microsoft",
+      authMode: "application",
+      mailboxAddress: original.mailboxAddress.toUpperCase(),
+      connectedByUserId: original.connectedByUserId,
+    }).returning({ id: mailboxConnections.id });
+    try {
+      const reply = buildMessage({ providerThreadId: threadId });
+      await ingestMessage(replacement.id, reply);
+      const rows = await db.select().from(tickets).where(eq(tickets.providerThreadId, threadId));
+      expect(rows).toHaveLength(1);
+      expect(rows[0].mailboxConnectionId).toBe(connectionId);
+      const [stored] = await db.select().from(ticketMessages)
+        .where(eq(ticketMessages.providerMessageId, reply.providerMessageId));
+      expect(stored.ticketId).toBe(rows[0].id);
+    } finally {
+      await db.delete(tickets).where(eq(tickets.mailboxConnectionId, replacement.id));
+      await db.delete(mailboxConnections).where(eq(mailboxConnections.id, replacement.id));
+    }
+  });
+
   it("skips a message whose provider message id was already ingested", async () => {
     const message = buildMessage();
     await ingestMessage(connectionId, message);
@@ -221,7 +238,7 @@ describe("ingestMessage", () => {
 
     // ingestMessage itself, given the same already-ingested message, must
     // return gracefully rather than throwing a raw unique-violation.
-    await expect(ingestMessage(connectionId, message)).resolves.toBeUndefined();
+    await expect(ingestMessage(connectionId, message)).resolves.toBe(false);
 
     const rows = await db
       .select()
@@ -231,13 +248,6 @@ describe("ingestMessage", () => {
   });
 
   it("records attachment metadata without downloading the file", async () => {
-    const failingProvider: MailProvider = {
-      ...fakeProvider,
-      downloadAttachment: vi
-        .fn()
-        .mockResolvedValueOnce(Buffer.from("first attachment"))
-        .mockRejectedValueOnce(new Error("network blip")),
-    };
     const message = buildMessage({
       attachments: [
         { id: "att-1", filename: "first.txt", contentType: "text/plain" },
@@ -245,7 +255,7 @@ describe("ingestMessage", () => {
       ],
     });
 
-    await expect(ingestMessage(connectionId, message)).resolves.toBeUndefined();
+    await expect(ingestMessage(connectionId, message)).resolves.toBe(true);
 
     const rows = await db
       .select()
@@ -253,8 +263,6 @@ describe("ingestMessage", () => {
       .where(eq(ticketMessages.providerMessageId, message.providerMessageId));
     expect(rows).toHaveLength(1);
 
-    // Retrying with a working provider must succeed cleanly, proving the
-    // failed attempt left nothing behind that would block a retry.
     await ingestMessage(connectionId, message);
     const retried = await db
       .select()
@@ -264,13 +272,6 @@ describe("ingestMessage", () => {
   });
 
   it("creates the ticket while recording attachments as metadata", async () => {
-    const failingProvider: MailProvider = {
-      ...fakeProvider,
-      downloadAttachment: vi
-        .fn()
-        .mockResolvedValueOnce(Buffer.from("first attachment"))
-        .mockRejectedValueOnce(new Error("network blip")),
-    };
     const threadId = crypto.randomUUID();
     const message = buildMessage({
       providerThreadId: threadId,
@@ -280,7 +281,7 @@ describe("ingestMessage", () => {
       ],
     });
 
-    await expect(ingestMessage(connectionId, message)).resolves.toBeUndefined();
+    await expect(ingestMessage(connectionId, message)).resolves.toBe(true);
 
     const ticketRows = await db.select().from(tickets).where(eq(tickets.providerThreadId, threadId));
     expect(ticketRows).toHaveLength(1);

@@ -32,6 +32,7 @@ export function ApprovalPanel({
   confidence,
   proposal,
   citations,
+  saveAsDraft = false,
 }: {
   ticketId: string;
   approvalId: string;
@@ -39,6 +40,7 @@ export function ApprovalPanel({
   confidence: number;
   proposal: ApprovalProposal;
   citations: { chunkId: string; entryId: string; title: string }[];
+  saveAsDraft?: boolean;
 }) {
   const router = useRouter();
   const [mode, setMode] = useState<Mode>("idle");
@@ -83,6 +85,7 @@ export function ApprovalPanel({
 
   const overrideLabel = OVERRIDE_LABELS[kind] ?? null;
   const isCloseApproval = kind === "close";
+  const savesOutlookDraft = kind === "send_email" && saveAsDraft;
   const resolved = approvalState === "resolved";
 
   return (
@@ -149,7 +152,7 @@ export function ApprovalPanel({
             />
             <div className="flex flex-wrap gap-2">
               <Button disabled={busy} onClick={() => decide({ decision: "edit", editedBody: text })}>
-                Send
+                {savesOutlookDraft ? "Save draft in Outlook" : "Send"}
               </Button>
               <Button variant="ghost" disabled={busy} onClick={() => setMode("idle")}>
                 Cancel
@@ -184,7 +187,7 @@ export function ApprovalPanel({
         {!resolved && mode === "idle" ? (
           <div className="flex flex-wrap gap-2">
             <Button disabled={busy} onClick={() => decide({ decision: "approve" })}>
-              {isCloseApproval ? "Resolve ticket" : "Approve"}
+              {isCloseApproval ? "Resolve ticket" : savesOutlookDraft ? "Approve Outlook draft" : "Approve"}
             </Button>
             {proposal.body ? (
               <Button variant="outline" disabled={busy} onClick={() => setMode("edit")}>

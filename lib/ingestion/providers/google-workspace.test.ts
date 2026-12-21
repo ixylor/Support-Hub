@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { isMailboxAccessError } from "@/lib/mailbox/errors";
 import { googleWorkspaceProvider } from "./google-workspace";
 
 function base64url(value: string): string {
@@ -96,10 +97,25 @@ describe("google workspace provider", () => {
         bodyText: "Hello there",
         sentAt: new Date(1758276000000),
         attachments: [{ id: "att-1", filename: "log.txt", contentType: "text/plain" }],
+        messageIdHeader: null,
+        inReplyToHeader: null,
+        referencesHeader: null,
       },
     ]);
     expect(result.nextCursor).toBe(new Date(1758276000000).toISOString());
   });
+
+  it.each([["domainPolicy", true], ["userRateLimitExceeded", false]])(
+    "classifies Gmail 403 errors with reason %s",
+    async (reason, accessFailure) => {
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({
+        error: { errors: [{ reason }] },
+      }, { status: 403 })));
+      await expect(googleWorkspaceProvider.getNewMessages("access-token", null)).rejects.toSatisfy(
+        (error: unknown) => isMailboxAccessError(error) === accessFailure
+      );
+    }
+  );
 
   it("filters from approximately now, not epoch, when there is no cursor", async () => {
     const fetchMock = vi

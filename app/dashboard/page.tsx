@@ -5,7 +5,7 @@ import { ArrowRight, BookOpen, Inbox, Settings2 } from "lucide-react";
 import { Logo } from "@/components/branding/logo";
 import { auth } from "@/lib/auth/server";
 import { getAzureCredentials, getActiveDeployment } from "@/lib/ai/config";
-import { getActiveMailboxConnection } from "@/lib/mailbox/connection";
+import { getMailboxReadiness, listMailboxConnections } from "@/lib/mailbox/connection";
 import { getWorkflowSettings } from "@/lib/workflow/settings";
 
 const destinations = [
@@ -22,14 +22,14 @@ export default async function DashboardPage() {
     ? await Promise.all([
         getAzureCredentials(),
         getActiveDeployment("chat"),
-        getActiveMailboxConnection(),
+        listMailboxConnections(),
         getWorkflowSettings(),
       ])
     : null;
   const setupIncomplete =
     isAdmin &&
     setupState !== null &&
-    !(setupState[0] && setupState[1] && setupState[2] && setupState[3].isEnabled);
+    !(setupState[0] && setupState[1] && getMailboxReadiness(setupState[2]).ready && setupState[3].isEnabled);
 
   // Keep the first admin visit focused: the setup checklist is the only
   // useful destination until the required connections exist.

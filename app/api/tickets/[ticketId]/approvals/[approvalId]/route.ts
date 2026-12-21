@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth/server";
 import { enqueue } from "@/lib/jobs/boss";
+import { drainAfterResponse } from "@/lib/jobs/after-response";
 import { QUEUES } from "@/lib/jobs/queues";
 import {
   ApprovalAlreadyDecidedError,
@@ -115,5 +116,6 @@ export async function POST(
   }
 
   await enqueue(QUEUES.workflowResume, { approvalId });
+  drainAfterResponse();
   return NextResponse.json({ ok: true });
 }

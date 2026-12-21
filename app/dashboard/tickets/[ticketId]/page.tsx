@@ -16,6 +16,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { getPendingApproval } from "@/lib/workflow/approvals";
 import { getApprovalCitations, getRunTimeline } from "@/lib/workflow/timeline";
+import { getActiveConnectionForMailbox, getMailboxConnection } from "@/lib/mailbox/connection";
 import { ApprovalPanel, type ApprovalProposal } from "./approval-panel";
 import { MessageList } from "./message-list";
 import { AssignDialog } from "./assign-dialog";
@@ -75,11 +76,13 @@ export default async function TicketThreadPage({
     notFound();
   }
 
-  const [history, pendingApproval, timeline] = await Promise.all([
+  const [history, pendingApproval, timeline, mailbox] = await Promise.all([
     listTicketAssignments(ticket.id),
     getPendingApproval(ticket.id),
     getRunTimeline(ticket.id),
+    getMailboxConnection(ticket.mailboxConnectionId),
   ]);
+  const activeMailbox = mailbox && await getActiveConnectionForMailbox(mailbox);
   const proposal = approvalProposal(pendingApproval?.proposal);
   const citations = pendingApproval
     ? await getApprovalCitations(pendingApproval.proposal)
@@ -114,6 +117,7 @@ export default async function TicketThreadPage({
           confidence={pendingApproval.confidence}
           proposal={proposal}
           citations={citations}
+          saveAsDraft={activeMailbox?.sendMode === "draft"}
         />
       ) : null}
 
@@ -210,13 +214,14 @@ export default async function TicketThreadPage({
         messages={ticket.messages.map((message) => ({
           id: message.id,
           direction: message.direction,
+          delivery: message.delivery,
           senderEmail: message.senderEmail,
           body: message.body,
           sentAtLabel: dateFormatter.format(message.sentAt),
           attachments: message.attachments,
         }))}
       />
-      <ManualReply ticketId={ticket.id} />
+      <ManualReply ticketId={ticket.id} saveAsDraft={activeMailbox?.sendMode === "draft"} />
       </main>
       <section className="min-w-0 rounded-lg border bg-card lg:sticky lg:top-4 lg:max-h-[calc(100vh-2rem)]">
         <RunTimeline entries={timeline} />

@@ -23,6 +23,7 @@ function fakeTransport(): MailTransport & { sent: unknown[] } {
       sent.push(message);
       messageSequence += 1;
       return {
+        delivery: "sent",
         messageIdHeader: `<outbound-${messageSequence}@mail.example.test>`,
         providerMessageId: `<outbound-${messageSequence}@mail.example.test>`,
       };
@@ -175,6 +176,7 @@ describe("send node", () => {
     const send = vi.fn(async () => ({
       messageIdHeader: "<should-not-be-sent@mail.example.test>",
       providerMessageId: "<should-not-be-sent@mail.example.test>",
+      delivery: "sent" as const,
     }));
     const transport: MailTransport = { send, async verify() {} };
 

@@ -1,14 +1,10 @@
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { auth } from "@/lib/auth/server";
-import { getActiveMailboxConnection } from "@/lib/mailbox/connection";
-import { getSecret } from "@/lib/secrets/store";
-import { clientIdSecretKey, MAILBOX_OAUTH_PROVIDERS } from "@/lib/mailbox/oauth-credentials";
+import { listMailboxConnections } from "@/lib/mailbox/connection";
+import { getConfiguredMailboxProviders, getMailboxCredentialHints } from "@/lib/mailbox/oauth-credentials";
+import { microsoftSignInError } from "@/lib/mailbox/microsoft-delegated";
 import { IntegrationsForm } from "./integrations-form";
-
-const CALLBACK_ERROR_MESSAGES: Record<string, string> = {
-  mailbox_already_connected: "Disconnect the current mailbox before connecting another one.",
-};
 
 export default async function IntegrationsSettingsPage({
   searchParams,
@@ -22,23 +18,28 @@ export default async function IntegrationsSettingsPage({
     redirect("/dashboard");
   }
 
-  const connection = await getActiveMailboxConnection();
-  const configuredProviders: Record<string, boolean> = {};
-  for (const provider of MAILBOX_OAUTH_PROVIDERS) {
-    configuredProviders[provider] = (await getSecret(clientIdSecretKey(provider))) !== null;
-  }
+  const [connections, configuredProviders, credentialHints] = await Promise.all([
+    listMailboxConnections(),
+    getConfiguredMailboxProviders(),
+    getMailboxCredentialHints(),
+  ]);
+  const mailboxRows = connections.map(({ id, provider, mailboxAddress, status, lastPolledAt, lastError, authMode, delegatedVia, sendMode }) =>
+    ({ id, provider, mailboxAddress, status, lastPolledAt, lastError, authMode, delegatedVia, sendMode })
+  );
 
   const rawError = (await searchParams).error;
   const errorCode = Array.isArray(rawError) ? rawError[0] : rawError;
   const callbackError = errorCode
-    ? (CALLBACK_ERROR_MESSAGES[errorCode] ?? "Something went wrong connecting the mailbox. Please try again.")
+    ? errorCode === "mailbox_already_connected"
+      ? "That Google Workspace mailbox already has an active connection."
+      : microsoftSignInError(errorCode, "Could not connect the mailbox. Please try again.")
     : null;
 
   return (
     <div className="max-w-2xl">
       <h1 className="mb-4 text-xl font-semibold">Mailbox Integration</h1>
-      {callbackError ? <p className="mb-4 text-sm text-destructive">{callbackError}</p> : null}
-      <IntegrationsForm connection={connection} configuredProviders={configuredProviders} />
+      {callbackError ? <p role="alert" className="mb-4 break-words text-sm text-destructive">{callbackError}</p> : null}
+      <IntegrationsForm connections={mailboxRows} configuredProviders={configuredProviders} credentialHints={credentialHints} />
     </div>
   );
 }

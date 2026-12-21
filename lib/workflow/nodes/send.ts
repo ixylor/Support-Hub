@@ -1,7 +1,8 @@
 import { and, eq } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { mailboxConnections, ticketMessages, ticketSendAttempts, tickets } from "@/lib/db/schema";
-import type { MailTransport } from "@/lib/mail/transport";
+import type { MailTransport, SentMessage } from "@/lib/mail/transport";
+import { getMailTransport } from "@/lib/mail/transports";
 import type { GateVerdict, WorkflowState } from "../state";
 
 export class NoOutboundDraftError extends Error {
@@ -49,8 +50,8 @@ function replySubject(subject: string): string {
 export async function sendNode(
   state: WorkflowState,
   verdict: GateVerdict,
-  transport: MailTransport
-): Promise<{ sentMessageId: string | null }> {
+  transport?: MailTransport
+): Promise<{ sentMessageId: string | null; delivery: SentMessage["delivery"] | null }> {
   if (!state.outbound) {
     throw new NoOutboundDraftError(state.ticketId);
   }
@@ -81,19 +82,19 @@ export async function sendNode(
     // ticket_messages row to hand back; if it is still in flight or failed,
     // there is nothing to return.
     const [existingMessage] = await db
-      .select({ id: ticketMessages.id })
+      .select({ id: ticketMessages.id, delivery: ticketMessages.delivery })
       .from(ticketMessages)
       .where(
         and(eq(ticketMessages.ticketId, state.ticketId), eq(ticketMessages.approvalId, verdict.approvalId))
       )
       .limit(1);
 
-    return { sentMessageId: existingMessage?.id ?? null };
+    return { sentMessageId: existingMessage?.id ?? null, delivery: existingMessage ? existingMessage.delivery ?? "sent" : null };
   }
 
   const body = verdict.decision === "edit" && verdict.editedBody ? verdict.editedBody : state.outbound.body;
   const [ticketThread] = await db
-    .select({ providerThreadId: tickets.providerThreadId })
+    .select({ mailboxConnectionId: tickets.mailboxConnectionId, providerThreadId: tickets.providerThreadId })
     .from(tickets)
     .where(eq(tickets.id, state.ticketId))
     .limit(1);
@@ -116,13 +117,15 @@ export async function sendNode(
     }
   }
 
-  let sent: { providerMessageId: string; messageIdHeader: string | null };
+  let sent: SentMessage;
   try {
-    sent = await transport.send({
+    if (!ticketThread) throw new Error("The ticket's mailbox could not be resolved.");
+    const ticketTransport = transport ?? await getMailTransport(ticketThread.mailboxConnectionId);
+    sent = await ticketTransport.send({
       to: state.requesterEmail,
       subject: replySubject(state.subject),
       bodyText: body,
-      threadId: ticketThread?.providerThreadId ?? null,
+      threadId: ticketThread.providerThreadId,
       replyToProviderMessageId,
       inReplyTo,
       references,
@@ -142,10 +145,6 @@ export async function sendNode(
     throw new SendFailedError(state.ticketId, errorText);
   }
 
-  // ingest-message.ts records the party that actually wrote the message
-  // (the provider-reported sender), not "whoever the ticket is with" — for
-  // an outbound row that is the mailbox the reply was sent from, matching
-  // the address the transport puts in the From header.
   const [ticketRow] = await db
     .select({ mailboxAddress: mailboxConnections.mailboxAddress })
     .from(tickets)
@@ -154,37 +153,29 @@ export async function sendNode(
     .limit(1);
 
   if (!ticketRow) {
-    // The transport already sent the message at this point — the claim row
-    // stays "sending" rather than being marked failed, since the reply did
-    // go out; a human needs to see this as "sent but unrecorded", not
-    // "never sent". Surfacing that distinction on the ticket is Task 12's
-    // concern; this only has to avoid quietly losing the fact that it happened.
+    // The send claim stays open so an accepted reply cannot be sent again.
     throw new TicketMailboxNotFoundError(state.ticketId);
   }
 
-  const [row] = await db
-    .insert(ticketMessages)
-    .values({
+  return db.transaction(async (tx) => {
+    const [row] = await tx.insert(ticketMessages).values({
       ticketId: state.ticketId,
       direction: "outbound",
+      delivery: sent.delivery,
       senderEmail: ticketRow.mailboxAddress,
       body,
       providerMessageId: sent.providerMessageId,
       messageIdHeader: sent.messageIdHeader,
       inReplyToHeader: inReplyTo,
       approvalId: verdict.approvalId,
-    })
-    .returning({ id: ticketMessages.id });
-
-  await db
-    .update(ticketSendAttempts)
-    .set({
-      status: "sent",
+    }).returning({ id: ticketMessages.id });
+    await tx.update(ticketSendAttempts).set({
+      status: sent.delivery,
+      delivery: sent.delivery,
       providerMessageId: sent.providerMessageId,
       messageIdHeader: sent.messageIdHeader,
       completedAt: new Date(),
-    })
-    .where(eq(ticketSendAttempts.id, claim.id));
-
-  return { sentMessageId: row.id };
+    }).where(eq(ticketSendAttempts.id, claim.id));
+    return { sentMessageId: row.id, delivery: sent.delivery };
+  });
 }

@@ -1,5 +1,5 @@
 import { END, START, StateGraph } from "@langchain/langgraph";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { tickets } from "@/lib/db/schema";
 import type { ChatClient } from "@/lib/ai/chat";
@@ -18,7 +18,7 @@ import {
 
 export interface WorkflowDeps {
   chat: ChatClient;
-  transport: MailTransport;
+  transport?: MailTransport;
 }
 
 async function setTicketStatus(
@@ -141,18 +141,19 @@ export function buildWorkflowGraph(deps: WorkflowDeps) {
       }
 
       try {
-        await sendNode(state, verdict, deps.transport);
+        const { delivery } = await sendNode(state, verdict, deps.transport);
+        if (delivery === "drafted") {
+          await db.update(tickets).set({ status: "approved" }).where(and(
+            eq(tickets.id, state.ticketId), eq(tickets.status, "pending_review"),
+          ));
+          return { ...patch, endReason: "draft saved in Outlook", outbound: null, feedback: null };
+        }
+        if (!delivery) return { ...patch, outbound: null, feedback: null };
       } catch (error) {
         if (error instanceof TicketMailboxNotFoundError) {
-          // The transport already delivered the reply by the time this
-          // throws — only the bookkeeping failed. Letting that crash the
-          // run would leave the ticket stuck with no signal anyone would
-          // see; escalating puts it in front of a human instead, and
-          // clearing outbound (with feedback left null) routes this to END
-          // below rather than into a retry loop or a close gate for a
-          // draft nothing further should touch.
+          // The transport already accepted the reply. Escalate the bookkeeping failure.
           await setTicketStatus(state.ticketId, "escalated");
-          return { ...patch, endReason: `sent, but ${error.message}`, outbound: null };
+          return { ...patch, endReason: error.message, outbound: null, feedback: null };
         }
         throw error;
       }
@@ -227,7 +228,7 @@ export function buildWorkflowGraph(deps: WorkflowDeps) {
         if (state.draftAttempts >= MAX_DRAFT_ATTEMPTS) return "gate_escalate_begin";
         return state.route?.action === "need_info" ? "info_requester" : "drafter";
       }
-      if (state.outbound === null) return END; // take_over, or an unrecorded-but-sent reply
+      if (state.outbound === null) return END;
       return state.outbound.kind === "question" ? END : "gate_close_begin";
     })
     .addEdge("gate_close_begin", "gate_close_await")

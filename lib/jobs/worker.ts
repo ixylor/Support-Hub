@@ -1,22 +1,36 @@
 import "dotenv/config";
-import { QUEUES, getBoss, stopBoss } from "./boss";
+import { withMailboxPollLock } from "@/lib/ingestion/poll-lock";
+import { pollAllMailboxes } from "@/lib/ingestion/poll-mailbox";
+import { getBoss, stopBoss } from "./boss";
 import { registerHandlers } from "./handlers";
 
 async function main(): Promise<void> {
   const boss = await getBoss();
   await registerHandlers(boss);
 
-  // Every five minutes. pg-boss stores the schedule in its own tables, so this
-  // is idempotent across worker restarts.
-  await boss.schedule(QUEUES.mailboxPoll, "*/1 * * * *");
+  let pendingPoll: Promise<void> | undefined;
+  function poll(): void {
+    if (pendingPoll) return;
+    pendingPoll = withMailboxPollLock(() => pollAllMailboxes(AbortSignal.timeout(180_000)))
+      .then((result) => {
+        if (!Array.isArray(result)) return;
+        for (const mailbox of result) {
+          console.log(`Mailbox ${mailbox.mailboxAddress} ingested ${mailbox.ingested} message(s).`, mailbox.error ?? "");
+        }
+      })
+      .catch((error) => console.error("Mailbox poll failed:", error))
+      .finally(() => { pendingPoll = undefined; });
+  }
 
+  poll();
+  const timer = setInterval(poll, 60_000);
   console.log("Worker started.");
 
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
-    process.on(signal, () => {
-      // Graceful stop lets in-flight jobs finish rather than returning them to
-      // the queue for a needless retry.
-      void stopBoss()
+    process.once(signal, () => {
+      clearInterval(timer);
+      void Promise.resolve(pendingPoll)
+        .then(stopBoss)
         .then(() => process.exit(0))
         .catch((error) => {
           console.error("Error while stopping worker:", error);
