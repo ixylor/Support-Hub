@@ -2,6 +2,7 @@ import { getAccessToken } from "@/lib/mailbox/access-token";
 import { listMailboxConnections, recordPollResult, updateSyncCursor, type MailboxConnection } from "@/lib/mailbox/connection";
 import { getMailProvider } from "@/lib/ingestion/providers";
 import { ingestMessage } from "@/lib/ingestion/ingest-message";
+import { syncOutlookSent } from "@/lib/ingestion/sync-outlook-sent";
 
 export interface MailboxPollResult {
   id: string;
@@ -13,9 +14,10 @@ export interface MailboxPollResult {
 export async function pollMailboxOnce(connection: MailboxConnection, signal?: AbortSignal): Promise<MailboxPollResult> {
   let ingested = 0;
   let pollError: unknown = null;
+  let accessToken: string | undefined;
   try {
     const provider = getMailProvider(connection.provider);
-    const accessToken = await getAccessToken(connection);
+    accessToken = await getAccessToken(connection);
     const { messages, nextCursor } = await provider.getNewMessages(
       accessToken, connection.syncCursor, connection.mailboxAddress, signal
     );
@@ -43,6 +45,14 @@ export async function pollMailboxOnce(connection: MailboxConnection, signal?: Ab
     }
   } catch (error) {
     pollError = error;
+  }
+
+  if (connection.provider === "microsoft" && accessToken && !signal?.aborted) {
+    try {
+      await syncOutlookSent(connection, accessToken, signal);
+    } catch (error) {
+      pollError ??= error;
+    }
   }
 
   const message = pollError == null ? null : pollError instanceof Error ? pollError.message : String(pollError);

@@ -1,8 +1,9 @@
 "use client";
 
 import { Monitor, Moon, Sun } from "lucide-react";
-import { useState } from "react";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { useEffect, useState } from "react";
+import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem } from "@/components/ui/dropdown-menu";
 import { isThemeValue, type ThemeValue } from "@/lib/theme";
 
 function systemPrefersDark() {
@@ -14,11 +15,6 @@ function applyTheme(theme: ThemeValue) {
   document.documentElement.classList.toggle("dark", dark);
 }
 
-/**
- * A three-way Light / Dark / System control. Self-contained: it carries its
- * own state and persistence, so it can be mounted anywhere — the dashboard
- * header today, a dropdown menu later — without adapting to its container.
- */
 export function ThemeToggle({
   defaultTheme = "system",
   className,
@@ -27,6 +23,14 @@ export function ThemeToggle({
   className?: string;
 }) {
   const [theme, setTheme] = useState<ThemeValue>(defaultTheme);
+
+  useEffect(() => {
+    if (theme !== "system") return;
+    const preference = window.matchMedia("(prefers-color-scheme: dark)");
+    const sync = () => applyTheme("system");
+    preference.addEventListener("change", sync);
+    return () => preference.removeEventListener("change", sync);
+  }, [theme]);
 
   function selectTheme(next: ThemeValue) {
     setTheme(next);
@@ -44,30 +48,17 @@ export function ThemeToggle({
   }
 
   return (
-    <ToggleGroup
-      value={[theme]}
-      onValueChange={(values) => {
-        const next = values[0];
-        if (isThemeValue(next)) selectTheme(next);
-      }}
-      variant="outline"
-      size="sm"
-      spacing={0}
-      aria-label="Theme"
-      className={className}
-    >
-      <ToggleGroupItem value="light" aria-label="Light theme" title="Light">
-        <Sun />
-        <span className="sr-only">Light</span>
-      </ToggleGroupItem>
-      <ToggleGroupItem value="dark" aria-label="Dark theme" title="Dark">
-        <Moon />
-        <span className="sr-only">Dark</span>
-      </ToggleGroupItem>
-      <ToggleGroupItem value="system" aria-label="System theme" title="System">
-        <Monitor />
-        <span className="sr-only">System</span>
-      </ToggleGroupItem>
-    </ToggleGroup>
+    <DropdownMenu>
+      <DropdownMenuTrigger render={<Button variant="ghost" size="icon" className={["size-11", className].filter(Boolean).join(" ")} aria-label="Theme" />}>
+        {theme === "light" ? <Sun /> : theme === "dark" ? <Moon /> : <Monitor />}
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="min-w-36 rounded-md">
+        <DropdownMenuRadioGroup value={theme} onValueChange={(value) => { if (isThemeValue(value)) selectTheme(value); }}>
+          <DropdownMenuRadioItem value="light">Light</DropdownMenuRadioItem>
+          <DropdownMenuRadioItem value="dark">Dark</DropdownMenuRadioItem>
+          <DropdownMenuRadioItem value="system">System</DropdownMenuRadioItem>
+        </DropdownMenuRadioGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }

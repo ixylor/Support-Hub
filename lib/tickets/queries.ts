@@ -1,8 +1,9 @@
 import { and, asc, desc, eq, ilike, inArray, isNull, ne, or, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { db } from "@/lib/db/client";
-import { attachments, ticketAssignments, ticketMessages, tickets } from "@/lib/db/schema";
+import { attachments, mailboxConnections, ticketAssignments, ticketMessages, tickets } from "@/lib/db/schema";
 import { user } from "@/lib/auth/schema";
+import type { MailboxBadgeMailbox } from "@/lib/mailbox/types";
 
 // Who is asking. Every query that can reach ticket content takes one of
 // these rather than trusting the caller to have filtered already: an admin
@@ -29,6 +30,8 @@ export type TicketListItem = {
   assignee: TicketAssignee | null;
   lastMessageAt: Date;
   messageCount: number;
+  mailbox: MailboxBadgeMailbox;
+  source: (typeof mailboxConnections.$inferSelect)["provider"];
 };
 
 export type TicketAttachment = {
@@ -42,8 +45,10 @@ export type TicketMessageWithAttachments = {
   id: string;
   direction: (typeof ticketMessages.direction.enumValues)[number];
   delivery: (typeof ticketMessages.$inferSelect)["delivery"];
+  sentVia: (typeof ticketMessages.$inferSelect)["sentVia"];
   senderEmail: string;
   body: string;
+  draftBody: string | null;
   bodyHtml: string | null;
   sentAt: Date;
   attachments: TicketAttachment[];
@@ -52,6 +57,9 @@ export type TicketMessageWithAttachments = {
 export type TicketWithMessages = {
   id: string;
   mailboxConnectionId: string;
+  source: TicketListItem["source"];
+  createdAt: Date;
+  mailbox: MailboxBadgeMailbox;
   subject: string;
   requesterEmail: string;
   status: (typeof tickets.status.enumValues)[number];
@@ -98,12 +106,13 @@ function listFilter(filter: TicketListFilter, viewer: TicketViewer): SQL | undef
 export async function listTickets(
   viewer: TicketViewer,
   filter: TicketListFilter = "all",
-  options: { showTriagedOut?: boolean } = {}
+  options: { showTriagedOut?: boolean; mailboxConnectionId?: string } = {}
 ): Promise<TicketListItem[]> {
   const conditions = [
     visibilityFilter(viewer),
     listFilter(filter, viewer),
     options.showTriagedOut ? undefined : ne(tickets.status, "triaged_out"),
+    options.mailboxConnectionId ? eq(tickets.mailboxConnectionId, options.mailboxConnectionId) : undefined,
   ].filter((condition): condition is SQL => condition !== undefined);
 
   const rows = await db
@@ -114,6 +123,13 @@ export async function listTickets(
       status: tickets.status,
       priority: tickets.priority,
       category: tickets.category,
+      mailboxId: mailboxConnections.id,
+      mailboxAddress: mailboxConnections.mailboxAddress,
+      mailboxAuthMode: mailboxConnections.authMode,
+      mailboxDelegatedVia: mailboxConnections.delegatedVia,
+      mailboxSendMode: mailboxConnections.sendMode,
+      mailboxStatus: mailboxConnections.status,
+      source: mailboxConnections.provider,
       assigneeId: user.id,
       assigneeName: user.name,
       // A ticket with no messages has no max(sentAt) to fall back on, so use
@@ -124,6 +140,7 @@ export async function listTickets(
       messageCount: sql<number>`count(${ticketMessages.id})::int`,
     })
     .from(tickets)
+    .innerJoin(mailboxConnections, eq(mailboxConnections.id, tickets.mailboxConnectionId))
     .leftJoin(ticketMessages, eq(ticketMessages.ticketId, tickets.id))
     .leftJoin(user, eq(user.id, tickets.assignedToUserId))
     .where(conditions.length ? and(...conditions) : undefined)
@@ -133,15 +150,22 @@ export async function listTickets(
       tickets.requesterEmail,
       tickets.status,
       tickets.priority,
+      mailboxConnections.id,
+      mailboxConnections.mailboxAddress,
+      mailboxConnections.authMode,
+      mailboxConnections.delegatedVia,
+      mailboxConnections.sendMode,
+      mailboxConnections.status,
       tickets.createdAt,
       user.id,
       user.name
     )
     .orderBy(desc(sql`coalesce(max(${ticketMessages.sentAt}), ${tickets.createdAt})`));
 
-  return rows.map(({ assigneeId, assigneeName, ...row }) => ({
+  return rows.map(({ assigneeId, assigneeName, mailboxId, mailboxAddress, mailboxAuthMode, mailboxDelegatedVia, mailboxSendMode, mailboxStatus, ...row }) => ({
     ...row,
     assignee: assigneeId && assigneeName ? { id: assigneeId, name: assigneeName } : null,
+    mailbox: { id: mailboxId, address: mailboxAddress, authMode: mailboxAuthMode, delegatedVia: mailboxDelegatedVia, sendMode: mailboxSendMode, status: mailboxStatus },
   }));
 }
 
@@ -157,6 +181,14 @@ export async function getTicketWithMessages(
     .select({
       id: tickets.id,
       mailboxConnectionId: tickets.mailboxConnectionId,
+      source: mailboxConnections.provider,
+      createdAt: tickets.createdAt,
+      mailboxId: mailboxConnections.id,
+      mailboxAddress: mailboxConnections.mailboxAddress,
+      mailboxAuthMode: mailboxConnections.authMode,
+      mailboxDelegatedVia: mailboxConnections.delegatedVia,
+      mailboxSendMode: mailboxConnections.sendMode,
+      mailboxStatus: mailboxConnections.status,
       subject: tickets.subject,
       requesterEmail: tickets.requesterEmail,
       status: tickets.status,
@@ -166,6 +198,7 @@ export async function getTicketWithMessages(
       assigneeName: user.name,
     })
     .from(tickets)
+    .innerJoin(mailboxConnections, eq(mailboxConnections.id, tickets.mailboxConnectionId))
     .leftJoin(user, eq(user.id, tickets.assignedToUserId))
     .where(and(...conditions));
 
@@ -208,6 +241,9 @@ export async function getTicketWithMessages(
   return {
     id: ticket.id,
     mailboxConnectionId: ticket.mailboxConnectionId,
+    source: ticket.source,
+    createdAt: ticket.createdAt,
+    mailbox: { id: ticket.mailboxId, address: ticket.mailboxAddress, authMode: ticket.mailboxAuthMode, delegatedVia: ticket.mailboxDelegatedVia, sendMode: ticket.mailboxSendMode, status: ticket.mailboxStatus },
     subject: ticket.subject,
     requesterEmail: ticket.requesterEmail,
     status: ticket.status,
@@ -221,8 +257,10 @@ export async function getTicketWithMessages(
       id: message.id,
       direction: message.direction,
       delivery: message.delivery,
+      sentVia: message.sentVia,
       senderEmail: message.senderEmail,
       body: message.body,
+      draftBody: message.draftBody,
       bodyHtml: message.bodyHtml,
       sentAt: message.sentAt,
       attachments: attachmentsByMessageId.get(message.id) ?? [],
@@ -285,4 +323,10 @@ export async function searchAssignableUsers(
     .where(trimmed === "" ? undefined : or(ilike(user.name, pattern), ilike(user.email, pattern)))
     .orderBy(asc(user.name))
     .limit(limit);
+}
+
+export async function listRelatedTickets(ticket: Pick<TicketWithMessages, "id" | "requesterEmail">, viewer: TicketViewer) {
+  return db.select({ id: tickets.id, subject: tickets.subject }).from(tickets)
+    .where(and(visibilityFilter(viewer), eq(tickets.requesterEmail, ticket.requesterEmail), ne(tickets.id, ticket.id)))
+    .orderBy(desc(tickets.createdAt), desc(tickets.id)).limit(5);
 }

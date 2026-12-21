@@ -2,15 +2,11 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { ChevronDown } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-  DialogTrigger,
-} from "@/components/ui/dialog";
+import { DialogFooter } from "@/components/ui/dialog";
+import { ResponsiveDialog } from "@/components/dashboard/responsive-dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
@@ -18,7 +14,7 @@ import { TagsInput } from "./tags-input";
 
 export function ArticleDialog({ knownTags }: { knownTags: string[] }) {
   const router = useRouter();
-  const [open, setOpen] = useState(false);
+  const [mode, setMode] = useState<"write" | "upload" | null>(null);
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
   const [tags, setTags] = useState<string[]>([]);
@@ -30,6 +26,21 @@ export function ArticleDialog({ knownTags }: { knownTags: string[] }) {
     setBody("");
     setTags([]);
     setError(null);
+  }
+
+  async function readFile(file?: File) {
+    if (!file) return;
+    setError(null);
+    if (!/\.(md|txt)$/i.test(file.name) || file.size > 128 * 1024) {
+      setError("Choose a text or Markdown file up to 128 KB.");
+      return;
+    }
+    try {
+      setBody(await file.text());
+      setTitle(file.name.replace(/\.[^.]+$/, ""));
+    } catch {
+      setError("Could not read the file.");
+    }
   }
 
   async function handleSubmit(event: React.FormEvent) {
@@ -47,7 +58,7 @@ export function ArticleDialog({ knownTags }: { knownTags: string[] }) {
         throw new Error(payload.error ?? "Failed to save article.");
       }
       reset();
-      setOpen(false);
+      setMode(null);
       router.refresh();
     } catch (err) {
       setError((err as Error).message);
@@ -57,18 +68,20 @@ export function ArticleDialog({ knownTags }: { knownTags: string[] }) {
   }
 
   return (
-    <Dialog
-      open={open}
-      onOpenChange={(next) => {
-        setOpen(next);
-        if (!next) reset();
-      }}
-    >
-      <DialogTrigger render={<Button variant="outline" />}>Write article</DialogTrigger>
-      <DialogContent className="sm:max-w-xl">
-        <DialogHeader>
-          <DialogTitle>Write article</DialogTitle>
-        </DialogHeader>
+    <>
+      <DropdownMenu>
+        <DropdownMenuTrigger render={<Button>Add article <ChevronDown /></Button>} />
+        <DropdownMenuContent align="end">
+          <DropdownMenuItem onClick={() => { reset(); setMode("write"); }}>Write article</DropdownMenuItem>
+          <DropdownMenuItem onClick={() => { reset(); setMode("upload"); }}>Upload file</DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <ResponsiveDialog title={mode === "upload" ? "Upload file" : "Write article"} open={mode !== null}
+        onOpenChange={(next) => { if (!next && !submitting) setMode(null); }}>
+        {mode === "upload" ? <div className="grid gap-1">
+          <Label htmlFor="article-file">Text or Markdown file</Label>
+          <Input id="article-file" type="file" accept=".txt,.md" onChange={(event) => void readFile(event.target.files?.[0])} />
+        </div> : null}
         <form onSubmit={handleSubmit} className="flex flex-col gap-4">
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="article-title">Title</Label>
@@ -95,7 +108,7 @@ export function ArticleDialog({ knownTags }: { knownTags: string[] }) {
             </Button>
           </DialogFooter>
         </form>
-      </DialogContent>
-    </Dialog>
+      </ResponsiveDialog>
+    </>
   );
 }

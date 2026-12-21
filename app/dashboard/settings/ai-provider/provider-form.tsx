@@ -13,14 +13,11 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
+import { PageHeader } from "@/components/dashboard/page-header";
+import { ResponsiveDialog } from "@/components/dashboard/responsive-dialog";
+import { ResponsiveList } from "@/components/dashboard/responsive-list";
+import { RowActions } from "@/components/dashboard/row-actions";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import type { DeploymentRole } from "@/lib/ai/config";
 
 const ROLES: DeploymentRole[] = ["chat", "embedding"];
@@ -172,7 +169,7 @@ function AddDeploymentForm() {
   }
 
   return (
-    <form onSubmit={handleSubmit} className="flex flex-col gap-4 sm:flex-row sm:items-end sm:gap-3">
+    <form onSubmit={handleSubmit} className="grid min-w-0 gap-3">
       <div className="flex flex-col gap-1.5">
         <Label htmlFor="deployment-role">Role</Label>
         <Select value={role} onValueChange={(value) => setRole(value as DeploymentRole)}>
@@ -264,6 +261,7 @@ function TestButton({ role }: { role: DeploymentRole }) {
 
 function DeploymentsTable({ deployments }: { deployments: DeploymentRowView[] }) {
   const router = useRouter();
+  const [confirm, setConfirm] = useState<DeploymentRowView | null>(null);
   const [deactivatingId, setDeactivatingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -272,6 +270,7 @@ function DeploymentsTable({ deployments }: { deployments: DeploymentRowView[] })
     setError(null);
     try {
       await postJson(`/api/settings/ai-provider/deployments?id=${id}`, "DELETE");
+      setConfirm(null);
       router.refresh();
     } catch (err) {
       setError((err as Error).message);
@@ -282,46 +281,26 @@ function DeploymentsTable({ deployments }: { deployments: DeploymentRowView[] })
 
   return (
     <div className="flex flex-col gap-2">
-      <Table>
-        <TableHeader>
-          <TableRow>
-            <TableHead>Role</TableHead>
-            <TableHead>Deployment</TableHead>
-            <TableHead>Model</TableHead>
-            <TableHead>Dimensions</TableHead>
-            <TableHead>Status</TableHead>
-            <TableHead />
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {deployments.map((deployment) => (
-            <TableRow key={deployment.id}>
-              <TableCell>{ROLE_LABELS[deployment.role]}</TableCell>
-              <TableCell>{deployment.deploymentName}</TableCell>
-              <TableCell>{deployment.modelName}</TableCell>
-              <TableCell>{deployment.dimensions ?? "—"}</TableCell>
-              <TableCell>
-                <Badge variant={deployment.isActive ? "default" : "secondary"}>
-                  {deployment.isActive ? "Active" : "Inactive"}
-                </Badge>
-              </TableCell>
-              <TableCell>
-                {deployment.isActive ? (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={deactivatingId === deployment.id}
-                    onClick={() => handleDeactivate(deployment.id)}
-                  >
-                    {deactivatingId === deployment.id ? "Deactivating..." : "Deactivate"}
-                  </Button>
-                ) : null}
-              </TableCell>
-            </TableRow>
-          ))}
-        </TableBody>
-      </Table>
-      {error ? <span className="text-sm text-destructive">{error}</span> : null}
+      {deployments.length ? <ResponsiveList actions columns={[{ name: "Deployment", width: "28%" }, { name: "Role", width: "16%" },
+        { name: "Model" }, { name: "Dimensions", width: "17%" }, { name: "Status", width: "14%" }]}
+        rows={deployments.map((deployment) => {
+          const title = <span title={deployment.deploymentName}>{deployment.deploymentName}</span>;
+          const role = ROLE_LABELS[deployment.role];
+          const status = deployment.isActive ? "Active" : "Inactive";
+          return { id: deployment.id, title, meta: role + " ? " + status, cells: [title, role,
+            <span key="model" title={deployment.modelName}>{deployment.modelName}</span>, deployment.dimensions ?? "?",
+            <Badge key="status" variant="secondary">{status}</Badge>],
+            actions: deployment.isActive ? <RowActions label={"Actions for " + deployment.deploymentName}>
+              <DropdownMenuItem variant="destructive" onClick={() => { setError(null); setConfirm(deployment); }}>Deactivate</DropdownMenuItem>
+            </RowActions> : null };
+        })}
+      /> : <p className="rounded-md border p-5 text-sm text-muted-foreground">No deployments configured. Add a deployment to use it in the workflow.</p>}
+      <ResponsiveDialog title="Deactivate deployment?" description={confirm?.deploymentName}
+        open={!!confirm} onOpenChange={(open) => { if (!open && !deactivatingId) setConfirm(null); }}>
+        <p className="text-sm text-muted-foreground">This deployment will stop serving its configured role.</p>
+        <Button variant="destructive" disabled={!!deactivatingId} onClick={() => confirm && handleDeactivate(confirm.id)}>Deactivate deployment</Button>
+        {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
+      </ResponsiveDialog>
     </div>
   );
 }
@@ -337,30 +316,25 @@ export function ProviderForm({
   hasApiKey: boolean;
   deployments: DeploymentRowView[];
 }) {
+  const [panel, setPanel] = useState<"credentials" | "test" | null>(null);
   return (
-    <div className="flex flex-col gap-10">
-      <section className="flex flex-col gap-3">
-        <h2 className="text-sm font-semibold">Credentials</h2>
-        <CredentialsForm endpoint={endpoint} apiVersion={apiVersion} hasApiKey={hasApiKey} />
-      </section>
-
-      <section className="flex flex-col gap-3">
-        <h2 className="text-sm font-semibold">Deployments</h2>
-        <DeploymentsTable deployments={deployments} />
-        <AddDeploymentForm />
-      </section>
-
-      <section className="flex flex-col gap-3">
-        <h2 className="text-sm font-semibold">Connection test</h2>
-        <div className="flex flex-col gap-2">
-          {ROLES.map((role) => (
-            <div key={role} className="flex items-center gap-3">
-              <span className="w-24 text-sm">{ROLE_LABELS[role]}</span>
-              <TestButton role={role} />
-            </div>
-          ))}
+    <div className="min-w-0">
+      <PageHeader title="Model provider" description="Manage connection credentials and model deployments." action={
+        <div className="flex items-center gap-2">
+          <ResponsiveDialog title="Add deployment" trigger={<Button>Add deployment</Button>}><AddDeploymentForm /></ResponsiveDialog>
+          <RowActions label="Provider settings">
+            <DropdownMenuItem onClick={() => setPanel("credentials")}>Configure credentials</DropdownMenuItem>
+            <DropdownMenuItem onClick={() => setPanel("test")}>Test connection</DropdownMenuItem>
+          </RowActions>
         </div>
-      </section>
+      } />
+      <DeploymentsTable deployments={deployments} />
+      <ResponsiveDialog title="Provider credentials" open={panel === "credentials"} onOpenChange={(open) => { if (!open) setPanel(null); }}>
+        <CredentialsForm endpoint={endpoint} apiVersion={apiVersion} hasApiKey={hasApiKey} />
+      </ResponsiveDialog>
+      <ResponsiveDialog title="Test connection" open={panel === "test"} onOpenChange={(open) => { if (!open) setPanel(null); }}>
+        {ROLES.map((role) => <div key={role} className="flex min-w-0 flex-wrap items-center gap-3"><span className="w-24 text-sm">{ROLE_LABELS[role]}</span><TestButton role={role} /></div>)}
+      </ResponsiveDialog>
     </div>
   );
 }

@@ -2,26 +2,27 @@ import { headers } from "next/headers";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { auth } from "@/lib/auth/server";
-import { getTicketWithMessages, listTicketAssignments, type TicketViewer } from "@/lib/tickets/queries";
-import { CATEGORY_LABELS, PRIORITY_LABELS, PRIORITY_VARIANTS } from "@/lib/tickets/labels";
+import { getTicketWithMessages, listRelatedTickets, listTicketAssignments, type TicketViewer } from "@/lib/tickets/queries";
+import { CATEGORY_LABELS, STATUS_LABELS } from "@/lib/tickets/labels";
+import { TicketPriorityLabel, TicketStatusLabel } from "../ticket-labels";
 import { Badge } from "@/components/ui/badge";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { getPendingApproval } from "@/lib/workflow/approvals";
 import { getApprovalCitations, getRunTimeline } from "@/lib/workflow/timeline";
 import { getTicketRunAvailability } from "@/lib/workflow/run-availability";
 import { getWorkflowSettings } from "@/lib/workflow/settings";
 import { getActiveConnectionForMailbox, getMailboxConnection } from "@/lib/mailbox/connection";
+import { MailboxBadge } from "@/components/mailbox-badge";
 import { ApprovalPanel, type ApprovalProposal } from "./approval-panel";
 import { MessageList } from "./message-list";
-import { AssignDialog } from "./assign-dialog";
 import { RunTimeline } from "./run-timeline";
-import { RunWorkflowButton } from "./run-workflow-button";
 import { ManualReply } from "./manual-reply";
-import { DeleteTicket } from "./delete-ticket";
-import { PriorityPicker, StatusPicker } from "../ticket-pickers";
+import { TicketActions } from "./ticket-actions";
+import { AssigneePicker, CategoryPicker, PriorityPicker, ResolveTicket, StatusPicker } from "../ticket-pickers";
 import { LocalTime } from "../local-time";
 import { LiveTicketRefresh } from "./live-ticket-refresh";
-import { TicketTabs } from "./ticket-tabs";
+import { ReplyShortcut, TicketDetailsSection, TicketDetailsTrigger, TicketSidebar } from "./ticket-sidebar";
+
+import { allowedTicketStatuses } from "@/lib/tickets/status-transitions";
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -47,117 +48,114 @@ export default async function TicketThreadPage({ params }: { params: Promise<{ t
   const ticket = await getTicketWithMessages(ticketId, viewer);
   if (!ticket) notFound();
 
-  const [history, pendingApproval, timeline, mailbox, run, settings] = await Promise.all([
+  const [history, pendingApproval, timeline, run, settings, related, mailboxConnection] = await Promise.all([
     listTicketAssignments(ticket.id),
     getPendingApproval(ticket.id),
     getRunTimeline(ticket.id),
-    getMailboxConnection(ticket.mailboxConnectionId),
     getTicketRunAvailability(ticket.id),
     isAdmin ? getWorkflowSettings() : null,
+    listRelatedTickets(ticket, viewer),
+    getMailboxConnection(ticket.mailboxConnectionId),
   ]);
-  const [activeMailbox, citations] = await Promise.all([
-    mailbox && getActiveConnectionForMailbox(mailbox),
-    pendingApproval ? getApprovalCitations(pendingApproval.proposal) : [],
-  ]);
-  const mailboxAddress = activeMailbox?.mailboxAddress ?? mailbox?.mailboxAddress;
+  const citations = pendingApproval ? await getApprovalCitations(pendingApproval.proposal) : [];
+  const activeMailbox = mailboxConnection ? await getActiveConnectionForMailbox(mailboxConnection) : null;
   const mailUnavailable = !activeMailbox ? "The mailbox that received this ticket is disconnected." : undefined;
-  const saveAsDraft = (activeMailbox ?? mailbox)?.sendMode === "draft";
+  const saveAsDraft = (activeMailbox?.sendMode ?? ticket.mailbox.sendMode) === "draft";
+  const running = run.status === "running" || run.status === "queued";
+  const latestMessage = ticket.messages.at(-1);
+  const drafted = latestMessage?.direction === "outbound" && latestMessage.delivery === "drafted";
+  const waiting = ticket.status === "waiting_on_customer";
+  const canDelete = ticket.status === "resolved" || ticket.status === "triaged_out";
+  const source = ticket.source === "microsoft" ? "Outlook" : "Google Workspace";
+  const receivedAt = ticket.messages.find(({ direction }) => direction === "inbound")?.sentAt ?? ticket.createdAt;
+  const resolveReason = run.replyReason ?? (allowedTicketStatuses(ticket.status).includes("resolved") ? undefined : "Reopen the ticket before resolving it.");
+  const replyAvailable = !pendingApproval && !running && !drafted && !waiting;
+
+  const nextStep = pendingApproval ? (
+    <ApprovalPanel key={pendingApproval.id} ticketId={ticket.id} approvalId={pendingApproval.id}
+      kind={pendingApproval.kind} confidence={pendingApproval.confidence} proposal={approvalProposal(pendingApproval.proposal)}
+      citations={citations} saveAsDraft={saveAsDraft} mailbox={ticket.mailbox} mailUnavailable={mailUnavailable} blockedReason={running ? run.replyReason : undefined} />
+  ) : (
+    <section className="space-y-2 rounded-md border bg-card p-3.5" aria-labelledby="next-step">
+      <h2 id="next-step" className="text-base font-medium">Next step</h2>
+      {running ? <p role="status" className="text-sm text-muted-foreground">Workflow {run.status === "queued" ? "queued" : "in progress"}. This page updates automatically.</p>
+        : drafted ? <><p className="text-sm">Draft is in Outlook. Send it there.</p>
+            <a className="inline-flex min-h-11 items-center text-sm underline underline-offset-2 max-md:fixed max-md:inset-x-0 max-md:bottom-0 max-md:z-20 max-md:min-h-14 max-md:border-t max-md:bg-background max-md:px-4" href="https://outlook.office.com/mail/drafts/" target="_blank" rel="noreferrer">Open in Outlook</a></>
+        : <>{waiting ? <p className="text-sm text-muted-foreground">Waiting for the customer</p> : <p className="text-sm text-muted-foreground md:hidden">{mailUnavailable ?? "Reply to the customer or resolve the ticket."}</p>}
+            <div className={waiting ? "flex gap-2 max-md:fixed max-md:inset-x-0 max-md:bottom-0 max-md:z-20 max-md:border-t max-md:bg-background max-md:p-3" : "hidden gap-2 md:flex"}>
+              {!waiting ? <ReplyShortcut /> : null}
+              <ResolveTicket ticketId={ticket.id} reason={resolveReason} />
+            </div></>}
+    </section>
+  );
+
+  const details = (
+    <div className="min-w-0 space-y-1">
+      <section className="pb-2">
+        <h2 className="mb-1 text-base font-medium">Properties</h2>
+        <dl className="grid grid-cols-[minmax(72px,0.7fr)_minmax(0,1fr)] items-center gap-x-3 gap-y-1 text-sm [&>dd]:min-w-0 [&>dt]:text-muted-foreground">
+          <dt>Status</dt><dd>{isAdmin ? <StatusPicker ticketId={ticket.id} currentStatus={ticket.status} isAdmin blockedReason={run.replyReason} /> : STATUS_LABELS[ticket.status]}</dd>
+          <dt>Priority</dt><dd>{isAdmin ? <PriorityPicker ticketId={ticket.id} currentPriority={ticket.priority} /> : <TicketPriorityLabel priority={ticket.priority} />}</dd>
+          <dt>Category</dt><dd>{isAdmin ? <CategoryPicker ticketId={ticket.id} category={ticket.category} /> : ticket.category ? CATEGORY_LABELS[ticket.category] : "Uncategorized"}</dd>
+          <dt>Assignee</dt><dd>{isAdmin ? <AssigneePicker ticketId={ticket.id} currentAssignee={ticket.assignee} currentUserId={viewer.id} /> : ticket.assignee?.name ?? "Unassigned"}</dd>
+        </dl>
+      </section>
+      <TicketDetailsSection title="Customer">
+        <p className="break-all text-sm">{ticket.requesterEmail}</p>
+        <h3 className="mt-3 text-sm font-medium">Other tickets from this customer</h3>
+        {related.length ? <ul>{related.map(({ id, subject }) => (
+          <li key={id}><Link href={"/dashboard/tickets/" + id} title={subject} className="block truncate py-2.5 text-sm underline underline-offset-2">{subject}</Link></li>
+        ))}</ul> : <p className="mt-1 text-[13px] text-muted-foreground">No other tickets.</p>}
+      </TicketDetailsSection>
+      <TicketDetailsSection title="Mailbox and source">
+        <dl className="space-y-2 text-sm">
+          <div><dt className="text-muted-foreground">Mailbox</dt><dd><MailboxBadge mailbox={ticket.mailbox} className="max-w-full" /></dd></div>
+          <div><dt className="text-muted-foreground">Source</dt><dd>{source}</dd></div>
+        </dl>
+      </TicketDetailsSection>
+      <TicketDetailsSection title="Activity">
+        <RunTimeline entries={timeline} />
+        {history.length ? <details className="border-t text-sm">
+          <summary className="cursor-pointer py-3">Assignment history</summary>
+          <ul className="space-y-2">{history.map((entry) => <li key={entry.id} className="break-words">
+            {entry.assignedBy.name} ? {entry.assignee?.name ?? "Unassigned"} ? <LocalTime at={entry.createdAt} />
+            {entry.remark ? <p className="text-muted-foreground">{entry.remark}</p> : null}
+          </li>)}</ul>
+        </details> : null}
+      </TicketDetailsSection>
+    </div>
+  );
 
   return (
-    <div className="mx-auto min-w-0 max-w-5xl [&_[data-slot=button]]:normal-case [&_[data-slot=button]]:tracking-normal">
+    <div className="mx-auto w-full min-w-0 max-w-[1120px] pb-20 md:pb-4">
       <LiveTicketRefresh />
-      <Link href="/dashboard/tickets" className="text-sm text-muted-foreground hover:underline">
-        &larr; Back to tickets
-      </Link>
-      <header className="mb-5 mt-3 space-y-3">
-        <h1 className="break-words text-xl font-semibold">{ticket.subject}</h1>
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm text-muted-foreground">
-          <span className="break-all">From {ticket.requesterEmail}</span>
-          {mailboxAddress ? <span className="break-all">To {mailboxAddress}</span> : null}
-          <div className="flex flex-wrap items-center gap-3">
-            <StatusPicker ticketId={ticket.id} currentStatus={ticket.status} isAdmin={isAdmin} />
-            {ticket.category ? <Badge variant="outline" className="rounded bg-muted px-2 py-0.5 normal-case tracking-normal">{CATEGORY_LABELS[ticket.category]}</Badge> : null}
-            {isAdmin ? <PriorityPicker ticketId={ticket.id} currentPriority={ticket.priority} /> : ticket.priority ? (
-              <Badge variant={PRIORITY_VARIANTS[ticket.priority]} className="normal-case tracking-normal">{PRIORITY_LABELS[ticket.priority]}</Badge>
-            ) : null}
+      <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,760px)_340px] lg:grid-rows-[auto_1fr] lg:gap-x-5">
+        <header className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-2 lg:col-start-1">
+          <Link href="/dashboard/tickets" className="col-start-1 row-start-1 inline-flex min-h-11 w-fit items-center rounded-md text-sm text-muted-foreground hover:underline">&larr; Tickets</Link>
+          <div className="col-start-2 row-start-1 flex items-center gap-1 lg:row-start-2">
+            <TicketDetailsTrigger>{details}</TicketDetailsTrigger>
+            <TicketActions ticketId={ticket.id} viewerId={viewer.id} admin={isAdmin} canDelete={canDelete} retry={run.retry}
+              assignedToViewer={viewer.id === ticket.assignee?.id}
+              runReason={run.runReason ?? (settings?.isEnabled === false ? "The workflow is disabled." : undefined)} />
           </div>
-        </div>
-      </header>
-
-      {pendingApproval && run.status !== "running" ? (
-        <ApprovalPanel
-          key={pendingApproval.id}
-          ticketId={ticket.id}
-          approvalId={pendingApproval.id}
-          kind={pendingApproval.kind}
-          confidence={pendingApproval.confidence}
-          proposal={approvalProposal(pendingApproval.proposal)}
-          citations={citations}
-          saveAsDraft={saveAsDraft}
-          mailboxAddress={mailboxAddress}
-          mailUnavailable={mailUnavailable}
-        />
-      ) : null}
-
-      <TicketTabs
-        messageCount={ticket.messages.length}
-        activityCount={timeline.length}
-        conversation={(
-          <>
-            <MessageList messages={ticket.messages} />
-            <ManualReply ticketId={ticket.id} saveAsDraft={saveAsDraft}
-              mailboxAddress={mailboxAddress} mailUnavailable={mailUnavailable} hasMessages={ticket.messages.length > 0}
-              replyBlocked={run.replyReason} draftingBlocked={run.draftReason} />
-          </>
-        )}
-        activity={<RunTimeline entries={timeline} />}
-        details={(
-          <div className="grid items-start gap-4 sm:grid-cols-2">
-            <Card size="sm">
-              <CardHeader className="flex flex-row items-center justify-between">
-                <CardTitle>Ownership</CardTitle>
-                {isAdmin ? (
-                  <AssignDialog ticketId={ticket.id} currentAssignee={ticket.assignee}
-                    currentPriority={ticket.priority} currentUserId={viewer.id} />
-                ) : null}
-              </CardHeader>
-              <CardContent className="space-y-4">
-                <dl className="grid gap-3 text-sm">
-                  <div><dt className="text-muted-foreground">Assigned agent</dt><dd>{ticket.assignee?.name ?? "Unassigned"}</dd></div>
-                  <div><dt className="text-muted-foreground">Requester</dt><dd className="break-all">{ticket.requesterEmail}</dd></div>
-                  <div><dt className="text-muted-foreground">Mailbox</dt><dd className="break-all">{mailboxAddress ?? "Unavailable"}</dd></div>
-                </dl>
-                <div className="space-y-2 border-t pt-3">
-                  <h3 className="text-sm font-medium">Assignment history</h3>
-                  {history.length === 0 ? <p className="text-xs text-muted-foreground">No assignment changes yet.</p> : (
-                    <ol className="space-y-3">
-                      {history.map((entry) => (
-                        <li key={entry.id} className="border-l-2 pl-3 text-sm">
-                          <p>{entry.assignedBy.name} {entry.assignee
-                            ? `assigned this to ${entry.assignee.id === entry.assignedBy.id ? "themselves" : entry.assignee.name}`
-                            : "unassigned this ticket"}{entry.priority ? ` with ${PRIORITY_LABELS[entry.priority].toLowerCase()} priority` : ""}</p>
-                          {entry.remark ? <p className="break-words text-muted-foreground">{entry.remark}</p> : null}
-                          <span className="text-xs text-muted-foreground"><LocalTime at={entry.createdAt} /></span>
-                        </li>
-                      ))}
-                    </ol>
-                  )}
-                </div>
-              </CardContent>
-            </Card>
-            {isAdmin ? (
-              <Card size="sm">
-                <CardHeader><CardTitle>Workflow control</CardTitle></CardHeader>
-                <CardContent className="space-y-4">
-                  <RunWorkflowButton ticketId={ticket.id}
-                    retry={run.retry} reason={run.runReason ?? (settings?.isEnabled === false ? "The workflow is disabled." : undefined)} />
-                  {ticket.status === "resolved" || ticket.status === "triaged_out" ? <DeleteTicket ticketId={ticket.id} /> : null}
-                </CardContent>
-              </Card>
-            ) : null}
+          <h1 className="col-span-2 col-start-1 row-start-2 min-w-0 break-words text-2xl font-semibold leading-tight lg:col-span-1">{ticket.subject}</h1>
+          <div className="col-span-2 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-muted-foreground">
+            <span className="break-all">{ticket.requesterEmail}</span>
+            <MailboxBadge mailbox={ticket.mailbox} className="max-w-full" />
+            <Badge variant="outline">{source}</Badge>
+            <LocalTime at={receivedAt} relative />
           </div>
-        )}
-      />
+          <div className="col-span-2"><TicketStatusLabel status={ticket.status} /></div>
+        </header>
+        <TicketSidebar nextStep={nextStep}>{details}</TicketSidebar>
+        <section className="min-w-0 space-y-3 lg:col-start-1 lg:row-start-2" aria-labelledby="conversation">
+          <h2 id="conversation" className="text-xl font-medium">Conversation <span className="text-sm text-muted-foreground tabular-nums">{ticket.messages.length}</span></h2>
+          <MessageList messages={ticket.messages} />
+          {!pendingApproval ? <ManualReply ticketId={ticket.id} saveAsDraft={saveAsDraft}
+            mailbox={ticket.mailbox} mailUnavailable={mailUnavailable} hasMessages={ticket.messages.length > 0}
+            showMobileAction={replyAvailable} mobileResolve={<ResolveTicket ticketId={ticket.id} reason={resolveReason} />} replyBlocked={run.replyReason} draftingBlocked={run.draftReason} /> : null}
+        </section>
+      </div>
     </div>
   );
 }

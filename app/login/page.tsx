@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { Logo } from "@/components/branding/logo";
+import { CoBrand } from "@/components/branding/co-brand";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -34,7 +34,7 @@ export default function LoginPage() {
       <div className="pointer-events-none absolute -right-24 -bottom-24 size-72 rounded-full bg-primary/10 blur-3xl" />
       <Card className="relative w-full max-w-md">
         <CardHeader className="gap-4 border-b pb-6 text-center">
-          <Logo size="lg" className="justify-center text-primary" />
+          <CoBrand className="justify-center" />
           <div>
             <CardTitle className="text-xl">Welcome back</CardTitle>
             <CardDescription className="mt-1">Sign in to your support workspace.</CardDescription>

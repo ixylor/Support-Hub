@@ -13,7 +13,7 @@ async function signIn(page: import("@playwright/test").Page) {
   await page.getByLabel("Email").fill(adminEmail);
   await page.getByLabel("Password").fill(password);
   await page.getByRole("button", { name: "Sign in" }).click();
-  await page.waitForURL("/dashboard");
+  await page.waitForURL(/\/dashboard(?:\/setup)?$/);
 }
 
 async function adminId(): Promise<string> {
@@ -30,16 +30,16 @@ test("a reviewer can edit a draft and sees why sending is unavailable", async ({
 
     const panel = page.getByTestId("approval-panel");
     await expect(panel).toContainText("Reset your password.");
-    await page.getByRole("tab", { name: "Details" }).click();
-    await expect(page.getByRole("button", { name: "Run workflow" })).toBeDisabled();
-    await expect(page.getByText("The workflow is already running or waiting for your review.")).toBeVisible();
+    await page.getByRole("button", { name: "Ticket actions" }).click();
+    await expect(page.getByRole("menuitem", { name: /run workflow/i })).toHaveCount(0);
+    await page.keyboard.press("Escape");
     await expect(panel).toBeVisible();
 
     await panel.getByRole("button", { name: "Edit reply" }).click();
     await panel
       .getByRole("textbox", { name: "Reply" })
       .fill("Try a password reset from the sign-in page.");
-    await expect(panel.getByRole("button", { name: "Send", exact: true })).toBeDisabled();
+    await expect(panel.getByRole("button", { name: "Approve & send", exact: true })).toBeDisabled();
     await expect(panel).toContainText("The mailbox that received this ticket is disconnected.");
   } finally {
     await teardown();
@@ -89,6 +89,7 @@ test("renders HTML safely, keeps the draft across refresh intervals, and shows c
     await page.getByRole("button", { name: "Show quoted text" }).click();
     await expect(page.frameLocator('iframe[title="Quoted email history"]').getByText("Hidden history")).toBeVisible();
 
+    await page.getByRole("button", { name: "Write a reply" }).click();
     const button = page.getByRole("button", { name: "Draft with agent" });
     let finishDraft!: () => void;
     const holdDraft = new Promise<void>((resolve) => { finishDraft = resolve; });
@@ -112,10 +113,8 @@ test("renders HTML safely, keeps the draft across refresh intervals, and shows c
     await expect(reply).toHaveValue("My unsent reply");
     expect(refreshes).toEqual([]);
 
-    await page.getByRole("tab", { name: /^Activity/ }).click();
-    await expect(page).toHaveURL(/tab=activity/);
+    await page.locator("summary").filter({ hasText: /^Activity$/ }).click();
     await expect(page.getByText(`Approved by ${reviewer.name}`, { exact: true })).toBeVisible();
-    await page.getByRole("tab", { name: /^Conversation/ }).click();
     await expect(reply).toHaveValue("My unsent reply");
 
     await reply.clear();

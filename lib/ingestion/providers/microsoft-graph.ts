@@ -3,8 +3,9 @@ import { htmlToText, normalizeMailText } from "@/lib/mail/html-to-text";
 import type { AttachmentRef, MailProvider, ProviderMessage } from "../provider";
 
 const GRAPH_BASE = "https://graph.microsoft.com/v1.0";
-const MESSAGE_LIMIT = 200;
+export const MICROSOFT_MESSAGE_LIMIT = 200;
 const REQUEST_TIMEOUT_MS = 15_000;
+export const IMMUTABLE_ID_PREFER = 'IdType="ImmutableId"';
 
 export interface MicrosoftCredentials {
   tenantId: string;
@@ -124,7 +125,7 @@ async function listAttachments(
     graphMailboxUrl(mailboxAddress, `/messages/${encodeURIComponent(messageId)}/attachments?$select=id,name,contentType,size`),
     accessToken,
     "attachment list",
-    { signal }
+    { signal, headers: { Prefer: IMMUTABLE_ID_PREFER } }
   );
   const data = await response.json() as {
     value: Array<{ id: string; name: string; contentType: string; size?: number }>;
@@ -167,15 +168,15 @@ async function getNewMessages(accessToken: string, cursor: string | null, mailbo
   let receivedAt = since;
   let processedIds = [...seen];
 
-  while (url && messages.length < MESSAGE_LIMIT) {
+  while (url && messages.length < MICROSOFT_MESSAGE_LIMIT) {
     if (pages.has(url)) throw new Error("Microsoft Graph repeated a message pagination URL.");
     pages.add(url);
     const response = await graphRequest(url, accessToken, "message list", {
       signal,
-      headers: { Prefer: 'outlook.body-content-type="html"' },
+      headers: { Prefer: 'outlook.body-content-type="html", ' + IMMUTABLE_ID_PREFER },
     });
     const page = await response.json() as { value: GraphMessage[]; "@odata.nextLink"?: string };
-    const items = page.value.filter((item) => !seen.has(item.id)).slice(0, MESSAGE_LIMIT - messages.length);
+    const items = page.value.filter((item) => !seen.has(item.id)).slice(0, MICROSOFT_MESSAGE_LIMIT - messages.length);
     for (let start = 0; start < items.length; start += 8) {
       const batch = items.slice(start, start + 8);
       const fetched = await Promise.all(batch.map(async (item) => {
@@ -208,7 +209,7 @@ async function getNewMessages(accessToken: string, cursor: string | null, mailbo
       }
     }
     const nextLink: string | undefined = page["@odata.nextLink"];
-    if (nextLink && messages.length < MESSAGE_LIMIT) {
+    if (nextLink && messages.length < MICROSOFT_MESSAGE_LIMIT) {
       const next = new URL(nextLink);
       if (next.origin !== new URL(GRAPH_BASE).origin) {
         throw new Error("Microsoft Graph returned an invalid message pagination URL.");
@@ -226,10 +227,84 @@ async function downloadAttachment(
   const response = await graphRequest(
     graphMailboxUrl(mailboxAddress, `/messages/${encodeURIComponent(providerMessageId)}/attachments/${encodeURIComponent(attachment.id)}`),
     accessToken,
-    "attachment download"
+    "attachment download",
+    { headers: { Prefer: IMMUTABLE_ID_PREFER } }
   );
   const data = await response.json() as { contentBytes: string };
   return Buffer.from(data.contentBytes, "base64");
 }
 
 export const microsoftGraphProvider = { getNewMessages, listAttachments, downloadAttachment } satisfies MailProvider;
+
+type GraphBody = { content: string; contentType?: string };
+
+export interface GraphSentMessage {
+  id: string;
+  conversationId: string;
+  sentDateTime: string;
+  internetMessageId?: string;
+  toRecipients?: { emailAddress?: { address?: string } }[];
+  uniqueBody?: GraphBody;
+  body: GraphBody;
+}
+
+interface SentCursor {
+  sentAt: string;
+  processedIds: string[];
+}
+
+export async function* listSentMessages(
+  accessToken: string, cursor: string, mailboxAddress: string, signal?: AbortSignal,
+) {
+  const checkpoint = cursor.startsWith("{") ? JSON.parse(cursor) as SentCursor : null;
+  let sentAt = checkpoint?.sentAt ?? cursor;
+  let idsAtTimestamp = [...(checkpoint?.processedIds ?? [])];
+  const seen = new Set(idsAtTimestamp);
+  const filter = encodeURIComponent("sentDateTime " + (checkpoint ? "ge " : "gt ") + sentAt);
+  const base = graphMailboxUrl(mailboxAddress, "/mailFolders/sentitems/messages");
+  const fields = "id,conversationId,sentDateTime,internetMessageId,toRecipients,subject,uniqueBody,body";
+  let url: string | undefined = base + "?$filter=" + filter + "&$orderby=sentDateTime asc&$top=50&$select=" + fields;
+  const pages = new Set<string>();
+  let count = 0;
+
+  while (url) {
+    if (pages.has(url) || new URL(url).origin !== new URL(GRAPH_BASE).origin) {
+      throw new Error("Microsoft Graph returned an invalid Sent Items pagination URL.");
+    }
+    pages.add(url);
+    const response = await graphRequest(url, accessToken, "Sent Items list", {
+      signal,
+      headers: { Prefer: 'outlook.body-content-type="text", ' + IMMUTABLE_ID_PREFER },
+    });
+    const page = await response.json() as { value: GraphSentMessage[]; "@odata.nextLink"?: string };
+    for (const message of page.value) {
+      signal?.throwIfAborted();
+      if (seen.has(message.id)) continue;
+      if (!message.id || !message.conversationId || !Number.isFinite(Date.parse(message.sentDateTime))) {
+        throw new Error("Microsoft Graph returned an invalid Sent Items message.");
+      }
+      if (message.sentDateTime !== sentAt) idsAtTimestamp = [];
+      sentAt = message.sentDateTime;
+      idsAtTimestamp.push(message.id);
+      seen.add(message.id);
+      yield { message, cursor: JSON.stringify({ sentAt, processedIds: idsAtTimestamp } satisfies SentCursor) };
+      if (++count === MICROSOFT_MESSAGE_LIMIT) return;
+    }
+    url = page["@odata.nextLink"];
+  }
+}
+
+export async function isMissingDraft(
+  accessToken: string, mailboxAddress: string, id: string, signal?: AbortSignal,
+): Promise<boolean> {
+  try {
+    await graphRequest(
+      graphMailboxUrl(mailboxAddress, "/messages/" + encodeURIComponent(id) + "?$select=isDraft"),
+      accessToken, "draft check", { signal, headers: { Prefer: IMMUTABLE_ID_PREFER } },
+    );
+    return false;
+  } catch (error) {
+    if (error instanceof MailboxRequestError && error.status === 404) return true;
+    throw error;
+  }
+}

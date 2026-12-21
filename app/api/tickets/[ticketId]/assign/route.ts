@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth/server";
 import { assignTicket } from "@/lib/tickets/assignment";
-import type { TicketStatus } from "@/lib/tickets/labels";
+import { CATEGORY_LABELS, type TicketStatus } from "@/lib/tickets/labels";
 import { tickets } from "@/lib/db/schema";
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -41,9 +41,10 @@ export async function POST(
     return badRequest("Request body must be valid JSON.");
   }
 
-  const { assigneeUserId, priority, status, remark } = (body ?? {}) as {
+  const { assigneeUserId, priority, category, status, remark } = (body ?? {}) as {
     assigneeUserId?: unknown;
     priority?: unknown;
+    category?: unknown;
     status?: unknown;
     remark?: unknown;
   };
@@ -56,8 +57,8 @@ export async function POST(
     }
   }
 
-  if (assigneeUserId === undefined && priority === undefined && status === undefined) {
-    return badRequest("Provide an assignee, priority, or status.");
+  if (assigneeUserId === undefined && priority === undefined && status === undefined && category === undefined) {
+    return badRequest("Provide an assignee, priority, category, or status.");
   }
 
   // Absent means "leave the current priority alone"; an explicit null
@@ -66,6 +67,11 @@ export async function POST(
     if (typeof priority !== "string" || !PRIORITIES.includes(priority as Priority)) {
       return badRequest(`priority must be one of: ${PRIORITIES.join(", ")}`);
     }
+  }
+
+  if (category !== undefined && category !== null &&
+      (typeof category !== "string" || !Object.hasOwn(CATEGORY_LABELS, category))) {
+    return badRequest("Invalid ticket category.");
   }
 
   if (status !== undefined && !tickets.status.enumValues.includes(status as TicketStatus)) {
@@ -85,6 +91,7 @@ export async function POST(
       ? {}
       : { assigneeUserId: assigneeUserId as string | null }),
     ...(priority === undefined ? {} : { priority: priority as Priority | null }),
+    ...(category === undefined ? {} : { category: category as keyof typeof CATEGORY_LABELS | null }),
     ...(status === undefined ? {} : { status: status as TicketStatus }),
     remark: typeof remark === "string" ? remark : null,
     assignedByUserId: session.user.id,

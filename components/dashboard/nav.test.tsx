@@ -24,17 +24,17 @@ function renderNav(role: "agent" | "admin") {
 }
 
 describe("Nav", () => {
-  it("shows Tickets for an agent but not Knowledge Base or Analytics", () => {
+  it("shows Tickets for an agent but not Knowledge base or Analytics", () => {
     renderNav("agent");
     expect(screen.getByRole("link", { name: "Tickets" })).toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: "Knowledge Base" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Knowledge base" })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Analytics" })).not.toBeInTheDocument();
   });
 
   it("shows every link for an admin", () => {
     renderNav("admin");
     expect(screen.getByRole("link", { name: "Tickets" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Knowledge Base" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Knowledge base" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Analytics" })).toBeInTheDocument();
   });
 });

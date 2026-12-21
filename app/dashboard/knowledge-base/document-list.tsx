@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { RiMoreLine } from "@remixicon/react";
 import {
@@ -16,27 +16,19 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
+import { ResponsiveList } from "@/components/dashboard/responsive-list";
+import { PageHeader } from "@/components/dashboard/page-header";
+import { ResponsiveDialog } from "@/components/dashboard/responsive-dialog";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { LocalTime } from "../tickets/local-time";
+import { RowActions as ActionsMenu } from "@/components/dashboard/row-actions";
+import { SearchBox } from "./search-box";
 import { ArticleDialog } from "./article-dialog";
 
 interface EntryView {
@@ -71,28 +63,6 @@ function isStale(entry: EntryView): boolean {
   return Date.now() - new Date(entry.updatedAt).getTime() > STALE_THRESHOLD_MS;
 }
 
-// A fixed locale and time zone so the server render and the client's first
-// render produce identical text — toLocaleString() depends on the runtime's
-// default locale and time zone, which differ between the Node process doing
-// SSR and the browser doing hydration, and React discards the whole tree on
-// a text mismatch. Upgraded to the admin's own local time after mount, once
-// there is no longer a server-rendered version to match.
-const UPDATED_AT_FALLBACK_FORMAT = new Intl.DateTimeFormat("en-US", {
-  dateStyle: "medium",
-  timeStyle: "short",
-  timeZone: "UTC",
-});
-
-function UpdatedAtCell({ value }: { value: string }) {
-  const [display, setDisplay] = useState(() => `${UPDATED_AT_FALLBACK_FORMAT.format(new Date(value))} UTC`);
-
-  useEffect(() => {
-    setDisplay(new Date(value).toLocaleString());
-  }, [value]);
-
-  return <>{display}</>;
-}
-
 interface ViewContentState {
   open: boolean;
   loading: boolean;
@@ -120,20 +90,15 @@ function ViewContentDialog({
   onOpenChange: (open: boolean) => void;
 }) {
   return (
-    <Dialog open={state.open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-2xl">
-        <DialogHeader>
-          <DialogTitle>{title}</DialogTitle>
-        </DialogHeader>
+    <ResponsiveDialog title={title} open={state.open} onOpenChange={onOpenChange}>
         {state.loading ? (
           <p className="text-sm text-muted-foreground">Loading...</p>
         ) : state.error ? (
           <p className="text-sm text-destructive">{state.error}</p>
         ) : (
-          <pre className="max-h-96 overflow-auto whitespace-pre-wrap text-sm">{state.content}</pre>
+          <pre className="max-h-96 overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere] text-sm">{state.content}</pre>
         )}
-      </DialogContent>
-    </Dialog>
+    </ResponsiveDialog>
   );
 }
 
@@ -244,11 +209,11 @@ function Toolbar({ canCreate, knownTags }: { canCreate: boolean; knownTags: stri
         <TooltipTrigger
           render={
             <span>
-              <Button disabled>Write article</Button>
+              <Button disabled>Add article</Button>
             </span>
           }
         />
-        <TooltipContent>Configure an AI provider before adding articles.</TooltipContent>
+        <TooltipContent>Configure a model provider before adding articles.</TooltipContent>
       </Tooltip>
     </div>
   );
@@ -263,9 +228,20 @@ export function DocumentList({
   knownTags: string[];
   canCreate: boolean;
 }) {
+  const [testing, setTesting] = useState(false);
   return (
-    <div className="flex flex-col gap-4">
-      <Toolbar canCreate={canCreate} knownTags={knownTags} />
+    <div className="flex flex-col gap-3">
+      <PageHeader title="Knowledge base" description="Manage the articles used to draft customer replies." action={
+        <div className="flex items-center gap-2">
+          <Toolbar canCreate={canCreate} knownTags={knownTags} />
+          <ActionsMenu label="Knowledge base actions">
+            <DropdownMenuItem onClick={() => setTesting(true)}>Test retrieval</DropdownMenuItem>
+          </ActionsMenu>
+        </div>
+      } />
+      <ResponsiveDialog title="Test retrieval" description="Check which articles match a customer question."
+        open={testing} onOpenChange={setTesting}><SearchBox knownTags={knownTags} /></ResponsiveDialog>
+      {!canCreate ? <p className="rounded-md border px-3 py-2 text-sm text-muted-foreground">Configure a model provider to add and index articles.</p> : null}
 
       {entries.length === 0 ? (
         <Empty className="border">
@@ -277,58 +253,20 @@ export function DocumentList({
           </EmptyHeader>
         </Empty>
       ) : (
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>Title</TableHead>
-              <TableHead>Type</TableHead>
-              <TableHead>Tags</TableHead>
-              <TableHead>Status</TableHead>
-              <TableHead>Chunks</TableHead>
-              <TableHead>Updated</TableHead>
-              <TableHead />
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {entries.map((entry) => {
-              const stale = isStale(entry);
-              return (
-                <TableRow id={entry.id} key={entry.id}>
-                  <TableCell>
-                    <div className="flex flex-col gap-0.5">
-                      <span className="font-medium">{entry.title}</span>
-                      {entry.status === "failed" && entry.errorMessage ? (
-                        <span className="text-xs text-destructive/90">{entry.errorMessage}</span>
-                      ) : null}
-                    </div>
-                  </TableCell>
-                  <TableCell>Article</TableCell>
-                  <TableCell>
-                    <div className="flex flex-wrap gap-1">
-                      {entry.tags.map((tag) => (
-                        <Badge key={tag} variant="secondary">
-                          {tag}
-                        </Badge>
-                      ))}
-                    </div>
-                  </TableCell>
-                  <TableCell>
-                    <Badge variant={STATUS_VARIANTS[entry.status] ?? "secondary"}>
-                      {stale ? "Processing (stalled)" : STATUS_LABELS[entry.status] ?? entry.status}
-                    </Badge>
-                  </TableCell>
-                  <TableCell>{entry.chunkCount}</TableCell>
-                  <TableCell>
-                    <UpdatedAtCell value={entry.updatedAt} />
-                  </TableCell>
-                  <TableCell>
-                    <RowActions entry={entry} />
-                  </TableCell>
-                </TableRow>
-              );
-            })}
-          </TableBody>
-        </Table>
+        <ResponsiveList actions columns={[{ name: "Title", width: "28%" }, { name: "Tags" }, { name: "Status", width: "20%" }, { name: "Chunks", width: "12%" }, { name: "Updated", width: "20%" }]}
+          rows={entries.map((entry) => {
+            const title = <span title={entry.errorMessage || entry.title}>{entry.title}</span>;
+            const tags = entry.tags.join(", ");
+            const status = isStale(entry) ? "Processing (stalled)" : STATUS_LABELS[entry.status] ?? entry.status;
+            return {
+              id: entry.id, title, meta: <>{status}{tags ? " · " + tags : ""}</>,
+              cells: [title, <span key="tags" title={tags}>{tags}</span>,
+                <Badge key="status" variant={STATUS_VARIANTS[entry.status] ?? "secondary"}>{status}</Badge>,
+                entry.chunkCount, <LocalTime key="updated" at={new Date(entry.updatedAt)} />],
+              actions: <RowActions entry={entry} />,
+            };
+          })}
+        />
       )}
     </div>
   );

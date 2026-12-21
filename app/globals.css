@@ -154,3 +154,17 @@
     cursor: pointer;
   }
 }
+@layer base {
+  @media (max-width: 767px) {
+    :is(.dashboard, .dashboard-form) :is([data-slot="button"], [data-slot="input"], [data-slot="select-trigger"], [data-slot="tabs-trigger"], [data-slot="sidebar-menu-button"], [data-slot="collapsible-trigger"]) { min-height: 44px; }
+    :is(.dashboard, .dashboard-form) :is([data-slot="button"], [data-slot="select-trigger"]) { max-width: 100%; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+  }
+}
+
+:is(.dashboard, .dashboard-form) :focus-visible {
+  outline: 2px solid var(--muted-foreground);
+  outline-offset: 2px;
+}

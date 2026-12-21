@@ -14,13 +14,7 @@ export default async function AiProviderSettingsPage() {
   const deployments = await listDeployments();
 
   return (
-    <div className="max-w-3xl space-y-8">
-      <div>
-        <h1 className="text-xl font-semibold">AI Provider</h1>
-        <p className="text-muted-foreground text-sm">
-          Azure OpenAI credentials and the model deployments this application uses.
-        </p>
-      </div>
+    <div className="min-w-0">
       <ProviderForm
         // The key is never sent to the browser; the form shows whether one is
         // stored and replaces it only when a new value is typed.

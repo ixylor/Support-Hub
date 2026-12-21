@@ -29,5 +29,5 @@ test("an admin sees the admin-only links", async ({ page, baseURL }) => {
   await page.getByLabel("Password").fill(password);
   await page.getByRole("button", { name: "Sign in" }).click();
 
-  await expect(page.getByRole("link", { name: "Knowledge Base" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Knowledge base" })).toBeVisible();
 });

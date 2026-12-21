@@ -3,6 +3,7 @@ import { db } from "@/lib/db/client";
 import { mailboxConnections, ticketMessages, ticketSendAttempts, tickets } from "@/lib/db/schema";
 import type { MailTransport, SentMessage } from "@/lib/mail/transport";
 import { getMailTransport } from "@/lib/mail/transports";
+import { markWaitingForCustomer } from "@/lib/tickets/reply-status";
 import type { GateVerdict, WorkflowState } from "../state";
 
 export class NoOutboundDraftError extends Error {
@@ -89,7 +90,8 @@ export async function sendNode(
       )
       .limit(1);
 
-    return { sentMessageId: existingMessage?.id ?? null, delivery: existingMessage ? existingMessage.delivery ?? "sent" : null };
+    const delivery = existingMessage && existingMessage.delivery !== "discarded" ? existingMessage.delivery ?? "sent" : null;
+    return { sentMessageId: existingMessage?.id ?? null, delivery };
   }
 
   const body = verdict.decision === "edit" && verdict.editedBody ? verdict.editedBody : state.outbound.body;
@@ -162,6 +164,7 @@ export async function sendNode(
       ticketId: state.ticketId,
       direction: "outbound",
       delivery: sent.delivery,
+      sentVia: "support_hub",
       senderEmail: ticketRow.mailboxAddress,
       body,
       providerMessageId: sent.providerMessageId,
@@ -172,10 +175,18 @@ export async function sendNode(
     await tx.update(ticketSendAttempts).set({
       status: sent.delivery,
       delivery: sent.delivery,
+      messageId: row.id,
       providerMessageId: sent.providerMessageId,
       messageIdHeader: sent.messageIdHeader,
       completedAt: new Date(),
     }).where(eq(ticketSendAttempts.id, claim.id));
+    if (sent.delivery === "drafted") {
+      await tx.update(tickets).set({ status: "approved" }).where(and(
+        eq(tickets.id, state.ticketId), eq(tickets.status, "pending_review"),
+      ));
+    } else if (state.outbound?.kind === "question") {
+      await markWaitingForCustomer(state.ticketId, tx);
+    }
     return { sentMessageId: row.id, delivery: sent.delivery };
   });
 }

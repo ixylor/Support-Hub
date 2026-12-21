@@ -1,218 +1,104 @@
-import { headers } from "next/headers";
+﻿import { headers } from "next/headers";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { auth } from "@/lib/auth/server";
 import { listTickets, type TicketListItem, type TicketViewer } from "@/lib/tickets/queries";
-import {
-  CATEGORY_LABELS,
-  PRIORITY_LABELS,
-  PRIORITY_VARIANTS,
-} from "@/lib/tickets/labels";
-import { Badge } from "@/components/ui/badge";
-import { buttonVariants } from "@/components/ui/button";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
-import { AssigneePicker, PriorityPicker, StatusPicker } from "./ticket-pickers";
-import { DeleteTicket } from "./[ticketId]/delete-ticket";
+import { CATEGORY_LABELS, PRIORITY_LABELS, STATUS_LABELS } from "@/lib/tickets/labels";
+import { MailboxBadge } from "@/components/mailbox-badge";
+import { PageHeader } from "@/components/dashboard/page-header";
+import { cn } from "@/lib/utils";
+import { TicketTable } from "./ticket-table";
 import { LocalTime } from "./local-time";
+import { QueueControls, type FilterField } from "./queue-controls";
+import { TicketPriorityLabel, TicketStatusLabel } from "./ticket-labels";
 
 const QUEUES: { value: string; label: string; statuses?: TicketListItem["status"][] }[] = [
-  { value: "all", label: "All" },
   { value: "needs_review", label: "Needs review", statuses: ["pending_review"] },
-  { value: "open", label: "Open", statuses: ["new", "approved", "waiting_on_customer"] },
-  { value: "escalated", label: "Escalated", statuses: ["escalated"] },
+  { value: "open", label: "Open", statuses: ["new", "approved", "escalated"] },
+  { value: "waiting_on_customer", label: "Waiting on customer", statuses: ["waiting_on_customer"] },
   { value: "resolved", label: "Resolved", statuses: ["resolved"] },
+  { value: "all", label: "All" },
 ];
 
-export default async function TicketsPage({
-  searchParams,
-}: {
-  searchParams: Promise<{ filter?: string; showTriagedOut?: string }>;
+export default async function TicketsPage({ searchParams }: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const session = await auth.api.getSession({ headers: await headers() });
-  if (!session) {
-    redirect("/login");
-  }
-
-  const viewer: TicketViewer = {
-    id: session.user.id,
-    role: (session.user as { role: "agent" | "admin" }).role,
-  };
+  if (!session) redirect("/login");
+  const viewer: TicketViewer = { id: session.user.id, role: (session.user as { role: "agent" | "admin" }).role };
   const isAdmin = viewer.role === "admin";
-
   const query = await searchParams;
-  const showTriagedOut = isAdmin && query.showTriagedOut === "true";
-  const allRows = await listTickets(viewer, "all", { showTriagedOut });
-  const queues = [...QUEUES.map(({ value, label, statuses }) => ({
-    value, label, rows: statuses ? allRows.filter((ticket) => statuses.includes(ticket.status)) : allRows,
-  })), ...(isAdmin ? [
-    { value: "mine", label: "Mine", rows: allRows.filter(({ assignee }) => assignee?.id === viewer.id) },
-    { value: "unassigned", label: "Unassigned", rows: allRows.filter(({ assignee }) => !assignee) },
-  ] : [])];
-  const queue = queues.find(({ value }) => value === query.filter) ?? queues[0];
-  const { value: filter, rows: ticketRows } = queue;
-
-  function filterHref(value: string): string {
-    const params = new URLSearchParams();
-    if (value !== "all") params.set("filter", value);
-    if (showTriagedOut) params.set("showTriagedOut", "true");
-    const suffix = params.toString();
-    return suffix ? `/dashboard/tickets?${suffix}` : "/dashboard/tickets";
-  }
-
-  function triagedOutHref(): string {
-    const params = new URLSearchParams();
-    if (filter !== "all") params.set("filter", filter);
-    if (!showTriagedOut) params.set("showTriagedOut", "true");
-    const suffix = params.toString();
-    return suffix ? `/dashboard/tickets?${suffix}` : "/dashboard/tickets";
-  }
-
-  const filterBar = (
-    <nav aria-label="Ticket queues" className="mb-4 flex flex-wrap items-center gap-1 border-b pb-2">
-      {queues.map(({ value, label, rows }) => (
-        // Styled as a button but genuinely a link: it navigates, and
-        // wrapping it in <Button> would strip that from assistive tech.
-        <Link
-          key={value}
-          href={filterHref(value)}
-          aria-current={filter === value ? "page" : undefined}
-          className={buttonVariants({
-            className: "normal-case tracking-normal",
-            size: "sm",
-            variant: filter === value ? "secondary" : "ghost",
-          })}
-        >
-          {label}<span className="text-xs tabular-nums text-muted-foreground">{rows.length}</span>
-        </Link>
-      ))}
-      {isAdmin ? <Link
-        href={triagedOutHref()}
-        className={buttonVariants({
-          className: "normal-case tracking-normal",
-          size: "sm",
-          variant: showTriagedOut ? "secondary" : "ghost",
-        })}
-      >
-        {showTriagedOut ? "Hide triaged out" : "Show triaged out"}
-      </Link> : null}
-    </nav>
+  const legacy = typeof query.filter === "string" ? query.filter : "";
+  const allRows = await listTickets(viewer, "all", { showTriagedOut: isAdmin });
+  const mailboxes = Array.from(new Map(allRows.map(({ mailbox }) => [mailbox.id, mailbox.address])));
+  mailboxes.sort((a, b) => a[1].localeCompare(b[1]));
+  const fields: FilterField[] = [
+    { key: "status", label: "Status", options: Object.entries(STATUS_LABELS).filter(([status]) => isAdmin || status !== "triaged_out") },
+    { key: "category", label: "Category", options: Object.entries(CATEGORY_LABELS) },
+    { key: "priority", label: "Priority", options: Object.entries(PRIORITY_LABELS) },
+    { key: "mailbox", label: "Mailbox", options: mailboxes },
+    { key: "source", label: "Source", options: [["microsoft", "Outlook"], ["google", "Google Workspace"]] },
+  ];
+  if (isAdmin) fields.push(
+    { key: "assignee", label: "Assignment", options: [["mine", "Mine"], ["unassigned", "Unassigned"]] },
+    { key: "showTriagedOut", label: "Triaged out", options: [["true", "Show triaged out"]] },
   );
+  const filters: Record<string, string> = {};
+  for (const { key, options } of fields) {
+    const value = query[key] ?? (key === "assignee" ? legacy : key === "status" && legacy === "escalated" ? legacy : undefined);
+    if (typeof value === "string" && options.some(([option]) => option === value)) filters[key] = value;
+  }
+  const filtered = allRows.filter((ticket) => (
+    (filters.showTriagedOut || filters.status === "triaged_out" || ticket.status !== "triaged_out") &&
+    (!filters.status || ticket.status === filters.status) &&
+    (!filters.category || ticket.category === filters.category) &&
+    (!filters.priority || ticket.priority === filters.priority) &&
+    (!filters.mailbox || ticket.mailbox.id === filters.mailbox) &&
+    (!filters.source || ticket.source === filters.source) &&
+    (!filters.assignee || (filters.assignee === "mine" ? ticket.assignee?.id === viewer.id : !ticket.assignee))
+  ));
+  const queues = QUEUES.map(({ value, label, statuses }) => ({
+    value, label, rows: statuses ? filtered.filter(({ status }) => statuses.includes(status)) : filtered,
+  }));
+  const selected = queues.find(({ value }) => value === (query.queue ?? legacy))
+    ?? (["mine", "unassigned", "escalated"].includes(legacy) || filters.status ? queues[4] : queues[0].rows.length ? queues[0] : queues[1]);
+  const emptyDescription = Object.keys(filters).length ? "Try removing a filter or selecting another queue."
+    : selected.value === "needs_review" ? "New email is checked every minute."
+    : !isAdmin && allRows.length === 0 ? "Tickets appear here once an admin assigns one to you."
+    : allRows.length === 0 ? "Connect a mailbox in Integrations to receive tickets."
+    : "Select another queue to see more tickets.";
 
   return (
-    <div className="mx-auto w-full max-w-[1600px] [&_[data-slot=button]]:normal-case [&_[data-slot=button]]:tracking-normal">
-      <h1 className="mb-4 text-xl font-semibold tracking-tight">Tickets</h1>
-      {filterBar}
-      {ticketRows.length === 0 ? (
-        <Empty className="min-h-72 rounded-xl border bg-card">
-          <EmptyHeader>
-            <EmptyTitle>{filter === "all" ? "No tickets yet" : "Nothing here"}</EmptyTitle>
-            <EmptyDescription>
-              {!isAdmin && filter === "all" ? (
-                "Tickets appear here once an admin assigns one to you."
-              ) : filter === "mine" ? (
-                "No tickets are assigned to you right now."
-              ) : filter === "unassigned" ? (
-                "Every ticket currently has an owner."
-              ) : filter === "needs_review" ? (
-                "No tickets are waiting for review."
-              ) : filter !== "all" ? (
-                "No tickets in this queue."
-              ) : (
-                <>
-                  Tickets appear here once a support mailbox is connected and polled for new mail.
-                  Connect one on the{" "}
-                  <Link href="/dashboard/settings/integrations">Integrations</Link> page.
-                </>
-              )}
-            </EmptyDescription>
-          </EmptyHeader>
-        </Empty>
-      ) : (
-        <div className="overflow-hidden rounded-xl border bg-card">
-          <Table className="min-w-[900px]">
-            <TableHeader>
-              <TableRow>
-                <TableHead>Subject</TableHead>
-                <TableHead>Requester</TableHead>
-                <TableHead>Status</TableHead>
-                <TableHead>Priority</TableHead>
-                <TableHead>Category</TableHead>
-                <TableHead>Assignee</TableHead>
-                <TableHead className="text-right">Messages</TableHead>
-                <TableHead>Last activity</TableHead>
-                {isAdmin ? <TableHead className="text-right">Actions</TableHead> : null}
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {ticketRows.map((ticket) => (
-                <TableRow key={ticket.id}>
-                  <TableCell className="max-w-xs truncate font-medium">
-                    <Link href={`/dashboard/tickets/${ticket.id}`} className="hover:underline">
-                      {ticket.subject}
-                    </Link>
-                  </TableCell>
-                  <TableCell className="text-muted-foreground">{ticket.requesterEmail}</TableCell>
-                  <TableCell>
-                    <StatusPicker ticketId={ticket.id} currentStatus={ticket.status} isAdmin={isAdmin} />
-                  </TableCell>
-                  <TableCell>
-                    {isAdmin ? (
-                      <PriorityPicker ticketId={ticket.id} currentPriority={ticket.priority} />
-                    ) : ticket.priority ? (
-                      <Badge variant={PRIORITY_VARIANTS[ticket.priority]} className="normal-case tracking-normal">
-                        {PRIORITY_LABELS[ticket.priority]}
-                      </Badge>
-                    ) : (
-                      <span className="text-muted-foreground">&mdash;</span>
-                    )}
-                  </TableCell>
-                  <TableCell>
-                    {ticket.category ? <Badge variant="outline" className="rounded bg-muted px-2 py-0.5 normal-case tracking-normal">{CATEGORY_LABELS[ticket.category]}</Badge> : <span className="text-muted-foreground">—</span>}
-                  </TableCell>
-                  <TableCell>
-                    {isAdmin ? (
-                      <AssigneePicker
-                        ticketId={ticket.id}
-                        currentAssignee={ticket.assignee}
-                        currentUserId={viewer.id}
-                      />
-                    ) : ticket.assignee ? (
-                      ticket.assignee.name
-                    ) : (
-                      <span className="text-muted-foreground">Unassigned</span>
-                    )}
-                  </TableCell>
-                  <TableCell className="text-right tabular-nums">{ticket.messageCount}</TableCell>
-                  <TableCell className="text-muted-foreground tabular-nums">
-                    <LocalTime at={ticket.lastMessageAt} relative />
-                  </TableCell>
-                  {isAdmin ? (
-                    <TableCell className="text-right">
-                      {ticket.status === "resolved" || ticket.status === "triaged_out" ? (
-                        <DeleteTicket ticketId={ticket.id} compact />
-                      ) : (
-                        <span
-                          className="text-xs text-muted-foreground"
-                          title="Complete the ticket before deleting it"
-                        >
-                          —
-                        </span>
-                      )}
-                    </TableCell>
-                  ) : null}
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
+    <div className="mx-auto w-full min-w-0 max-w-[1440px]">
+      <PageHeader title="Tickets" description="Review incoming mail and follow up with customers." />
+      <QueueControls queues={queues.map(({ value, label, rows }) => ({ value, label, count: rows.length }))}
+        queue={selected.value} fields={fields} filters={filters} />
+      {selected.rows.length === 0 ? (
+        <div className="rounded-md border px-5 py-12 text-center">
+          <h2 className="text-base font-medium">{selected.value === "needs_review" ? "Nothing needs review" : "No tickets in this queue"}</h2>
+          <p className="mt-1 text-sm text-muted-foreground">{emptyDescription}</p>
         </div>
+      ) : (
+        <>
+          <ul aria-label="Tickets" className="divide-y border-y md:hidden">
+            {selected.rows.map((ticket) => (
+              <li key={ticket.id} data-testid="ticket-row">
+                <Link href={"/dashboard/tickets/" + ticket.id} aria-label={ticket.subject}
+                  className={cn("grid min-h-20 min-w-0 grid-cols-[minmax(0,1fr)_4ch] gap-x-2 gap-y-1 border-l-2 border-transparent py-3 pr-2 pl-2.5 hover:bg-muted/50 focus-visible:outline-offset-[-2px]", ticket.status === "pending_review" && "border-warning")}>
+                  <span className={cn("line-clamp-2 break-words text-base leading-tight", ticket.status === "pending_review" ? "font-semibold" : "font-medium")}>{ticket.subject}</span>
+                  <span className="text-right text-[13px] text-muted-foreground tabular-nums"><LocalTime at={ticket.lastMessageAt} relative compact /></span>
+                  <span className="col-span-2 truncate text-[13px] text-muted-foreground">{ticket.requesterEmail}</span>
+                  <span className="col-span-2 flex min-w-0 items-center gap-2 text-[13px]">
+                    <TicketStatusLabel status={ticket.status} />
+                    <TicketPriorityLabel priority={ticket.priority} />
+                    <MailboxBadge mailbox={ticket.mailbox} className="min-w-0" compact />
+                  </span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+          <TicketTable key={JSON.stringify([selected.value, filters])} rows={selected.rows} viewer={viewer} />
+        </>
       )}
     </div>
   );

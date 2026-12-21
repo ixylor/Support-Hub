@@ -67,7 +67,7 @@ export async function loadContextNode(state: WorkflowState): Promise<Partial<Wor
       sentAt: ticketMessages.sentAt,
     })
     .from(ticketMessages)
-    .where(and(eq(ticketMessages.ticketId, state.ticketId), sql`${ticketMessages.delivery} IS DISTINCT FROM 'drafted'`))
+    .where(and(eq(ticketMessages.ticketId, state.ticketId), sql`${ticketMessages.delivery} IS DISTINCT FROM 'drafted' AND ${ticketMessages.delivery} IS DISTINCT FROM 'discarded'`))
     .orderBy(asc(ticketMessages.sentAt), asc(ticketMessages.id));
 
   // Derived from the thread rather than carried in state, so a follow-up run
@@ -89,7 +89,7 @@ export async function loadContextNode(state: WorkflowState): Promise<Partial<Wor
       and(
         eq(ticketMessages.ticketId, state.ticketId),
         eq(ticketMessages.direction, "outbound"),
-        sql`${ticketMessages.delivery} IS DISTINCT FROM 'drafted'`,
+        sql`${ticketMessages.delivery} IS DISTINCT FROM 'drafted' AND ${ticketMessages.delivery} IS DISTINCT FROM 'discarded'`,
         sql`${ticketApprovals.proposal} ->> 'kind' = 'question'`
       )
     );

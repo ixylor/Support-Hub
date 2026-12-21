@@ -141,6 +141,7 @@ describe("tickets queries", () => {
       requesterEmail: "newer@example.com",
       status: "resolved",
       messageCount: 1,
+      mailbox: { id: connectionId, address: "support@example.com", authMode: "delegated", delegatedVia: null, sendMode: "send", status: "disconnected" },
     });
     expect(result[0].lastMessageAt.toISOString()).toBe("2026-09-05T10:00:00.000Z");
     expect(result[1]).toMatchObject({
@@ -151,6 +152,21 @@ describe("tickets queries", () => {
       messageCount: 2,
     });
     expect(result[1].lastMessageAt.toISOString()).toBe("2026-09-02T10:00:00.000Z");
+  });
+
+  it("filters by mailbox connection while returning mailbox fields", async () => {
+    await db.insert(tickets).values({
+      subject: "Mailbox filter ticket",
+      requesterEmail: "filter@example.com",
+      status: "new",
+      mailboxConnectionId: connectionId,
+      providerThreadId: crypto.randomUUID(),
+    });
+
+    const result = await listTickets(admin, "all", { mailboxConnectionId: connectionId });
+    expect(result).toHaveLength(1);
+    expect(result[0].mailbox).toMatchObject({ address: "support@example.com", authMode: "delegated", delegatedVia: null, sendMode: "send" });
+    await expect(listTickets(admin, "all", { mailboxConnectionId: crypto.randomUUID() })).resolves.toEqual([]);
   });
 
   it("includes a ticket with no messages, with a message count of 0 and createdAt as its last activity", async () => {

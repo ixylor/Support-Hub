@@ -9,6 +9,8 @@ import { toast } from "@/components/ui/toast";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import type { ApprovalDecision } from "@/lib/workflow/approvals";
+import { MailboxBadge } from "@/components/mailbox-badge";
+import type { MailboxBadgeMailbox } from "@/lib/mailbox/types";
 
 export interface ApprovalProposal {
   body?: string;
@@ -22,7 +24,7 @@ const OVERRIDE_LABELS: Record<string, string> = {
 };
 
 export function ApprovalPanel({
-  ticketId, approvalId, kind, confidence, proposal, citations, saveAsDraft, mailboxAddress, mailUnavailable,
+  ticketId, approvalId, kind, confidence, proposal, citations, saveAsDraft, mailbox, mailUnavailable, blockedReason,
 }: {
   ticketId: string;
   approvalId: string;
@@ -31,8 +33,9 @@ export function ApprovalPanel({
   proposal: ApprovalProposal;
   citations: { chunkId: string; entryId: string; title: string }[];
   saveAsDraft: boolean;
-  mailboxAddress?: string;
+  mailbox: MailboxBadgeMailbox;
   mailUnavailable?: string;
+  blockedReason?: string;
 }) {
   const router = useRouter();
   const helpId = useId();
@@ -43,12 +46,12 @@ export function ApprovalPanel({
   const [resolved, setResolved] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const isSend = kind === "send_email";
-  const approveLabel = isSend ? saveAsDraft ? "Save draft in Outlook" : "Send" : kind === "close" ? "Resolve ticket" : "Approve";
-  const reason = mode === "reject" ? (!note.trim() ? "Add a note explaining what was wrong." : undefined)
-    : (isSend ? mailUnavailable : undefined) ?? (mode === "edit" && !text.trim() ? "Type a reply first." : undefined);
+  const approveLabel = isSend ? saveAsDraft ? "Approve & save" : "Approve & send" : kind === "close" ? "Resolve ticket" : "Approve";
+  const reason = blockedReason ?? (mode === "reject" ? (!note.trim() ? "Add a note explaining what was wrong." : undefined)
+    : (isSend ? mailUnavailable : undefined) ?? (mode === "edit" && !text.trim() ? "Type a reply first." : undefined));
 
   async function decide(decision: ApprovalDecision, fields: Record<string, string> = {}) {
-    if (busy || resolved || (reason && (decision === "approve" || decision === "edit" || decision === "reject_feedback"))) return;
+    if (busy || resolved || blockedReason || (reason && (decision === "approve" || decision === "edit" || decision === "reject_feedback"))) return;
     setBusy(decision);
     setError(null);
     try {
@@ -76,19 +79,20 @@ export function ApprovalPanel({
   }
 
   return (
-    <Card data-testid="approval-panel" size="sm" className="mb-5 border-primary/30"
+    <Card data-testid="approval-panel" size="sm" className="overflow-visible rounded-md border border-warning/50 border-l-4 border-l-warning bg-warning-subtle shadow-none gap-3 py-4 data-[size=sm]:[--card-spacing:--spacing(3.5)] [&_.text-muted-foreground]:text-foreground/80"
       data-pause-ticket-refresh={busy || (!resolved && mode !== "idle") ? "" : undefined}>
       <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
-        <CardTitle>{resolved ? "Review recorded" : kind === "close" ? "Ready to resolve" : "Waiting for review"}</CardTitle>
-        {!resolved ? <Badge variant="secondary" className="normal-case tracking-normal">{Math.round(confidence * 100)}% confidence</Badge> : null}
+        <div><p className="text-[13px] text-muted-foreground">Next step</p><CardTitle>{resolved ? "Review recorded" : "Needs your review"}</CardTitle></div>
+        {!resolved ? <Badge variant="secondary" className="tabular-nums">{Math.round(confidence * 100)}% confidence</Badge> : null}
       </CardHeader>
       <CardContent className="space-y-3">
-        {isSend && mailboxAddress ? <p className="break-all text-xs text-muted-foreground">From {mailboxAddress}</p> : null}
+        {isSend ? <p className="flex flex-wrap items-center gap-1.5 text-[13px] text-muted-foreground">{saveAsDraft ? "Will be saved as a draft in" : "Will be sent from"} <MailboxBadge mailbox={mailbox} /></p> : null}
+        {proposal.reason && proposal.body ? <p className="break-words text-sm font-medium">{proposal.reason}</p> : null}
         {!resolved && mode === "edit" ? (
-          <Textarea aria-label="Reply" className="max-w-[72ch]" value={text} rows={8} readOnly={!!busy}
+          <Textarea aria-label="Reply" autoFocus className="max-w-[70ch]" value={text} rows={8} readOnly={!!busy}
             onChange={(event) => setText(event.target.value)} />
         ) : proposal.body ? (
-          <div className="max-w-[72ch] whitespace-pre-wrap break-words rounded-md border bg-background p-4 text-sm leading-relaxed">
+          <div className="max-w-[70ch] whitespace-pre-wrap break-words text-sm leading-[1.6]">
             {kind === "close" ? <p className="mb-2 text-xs text-muted-foreground">Previous reply</p> : null}
             {proposal.body}
           </div>
@@ -106,12 +110,12 @@ export function ApprovalPanel({
         ) : null}
 
         {!resolved && mode === "reject" ? (
-          <Textarea aria-label="What was wrong" className="max-w-[72ch]" value={note} rows={4} readOnly={!!busy}
+          <Textarea aria-label="What was wrong" autoFocus className="max-w-[70ch]" value={note} rows={4} readOnly={!!busy}
             placeholder="What should be different?" onChange={(event) => setNote(event.target.value)} />
         ) : null}
 
         {!resolved ? (
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="z-20 flex flex-wrap items-center gap-2 max-md:fixed max-md:inset-x-0 max-md:bottom-0 max-md:border-t max-md:bg-background max-md:px-4 [&>button]:px-2.5 max-md:justify-end max-md:pt-2 max-md:pb-[max(0.5rem,env(safe-area-inset-bottom))]">
             {mode === "reject" ? (
               <Button disabled={!!busy || !!reason} aria-describedby={reason ? helpId : undefined}
                 aria-busy={busy === "reject_feedback"} onClick={() => decide("reject_feedback", { feedback: note })}>
@@ -119,27 +123,29 @@ export function ApprovalPanel({
               </Button>
             ) : (
               <Button disabled={!!busy || !!reason} aria-describedby={reason ? helpId : undefined}
-                aria-busy={busy === "approve" || busy === "edit"}
+                className="max-md:order-last" title={reason} aria-busy={busy === "approve" || busy === "edit"}
                 onClick={() => mode === "edit" ? decide("edit", { editedBody: text }) : decide("approve")}>
                 {busy === "approve" || busy === "edit" ? <Spinner /> : null} {approveLabel}
               </Button>
             )}
             {mode === "idle" ? (
               <>
-                {isSend && proposal.body ? <Button variant="outline" disabled={!!busy} onClick={() => setMode("edit")}>Edit reply</Button> : null}
-                <Button variant="outline" disabled={!!busy} onClick={() => setMode("reject")}>Reject with feedback</Button>
-                {OVERRIDE_LABELS[kind] ? (
-                  <Button variant="outline" disabled={!!busy} aria-busy={busy === "override"}
-                    onClick={() => decide("override", { overrideAction: "continue" })}>
-                    {busy === "override" ? <Spinner /> : null} {OVERRIDE_LABELS[kind]}
-                  </Button>
-                ) : null}
-                <Button variant="ghost" disabled={!!busy} aria-busy={busy === "take_over"} onClick={() => decide("take_over")}>
-                  {busy === "take_over" ? <Spinner /> : null} Take over
-                </Button>
+                {isSend && proposal.body ? <Button variant="outline" disabled={!!busy || !!blockedReason} onClick={() => setMode("edit")} aria-label="Edit reply">Edit</Button> : null}
+                <Button variant="outline" className="max-md:mr-auto max-md:-order-1" disabled={!!busy || !!blockedReason} onClick={() => setMode("reject")} aria-label="Reject with feedback">Reject</Button>
+
+
               </>
-            ) : <Button variant="ghost" disabled={!!busy} onClick={() => setMode("idle")}>Cancel</Button>}
+            ) : <Button variant="ghost" disabled={!!busy || !!blockedReason} onClick={() => setMode("idle")}>Cancel</Button>}
           </div>
+        ) : null}
+        {!resolved && mode === "idle" ? (
+          <details className="text-[13px]">
+            <summary className="flex min-h-11 cursor-pointer items-center text-muted-foreground underline underline-offset-2">Other review actions</summary>
+            <div className="flex flex-wrap gap-2">
+              {OVERRIDE_LABELS[kind] ? <Button variant="outline" disabled={!!busy || !!blockedReason} onClick={() => decide("override", { overrideAction: "continue" })}>{OVERRIDE_LABELS[kind]}</Button> : null}
+              <Button variant="outline" disabled={!!busy || !!blockedReason} onClick={() => decide("take_over")}>Take over</Button>
+            </div>
+          </details>
         ) : null}
         {!resolved && reason ? <p id={helpId} className="text-xs text-muted-foreground">{reason}</p> : null}
         {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}

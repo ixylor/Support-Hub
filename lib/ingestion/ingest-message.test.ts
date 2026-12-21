@@ -91,6 +91,17 @@ describe("ingestMessage", () => {
     expect(ticketMessage.bodyHtml).toBe(message.bodyHtml);
   });
 
+  it("keeps the original stored ID when Microsoft replays a message with an immutable ID", async () => {
+    const legacy = buildMessage({
+      providerThreadId: crypto.randomUUID(),
+      messageIdHeader: "<outlook-" + crypto.randomUUID() + "@example.com>",
+    });
+    await expect(ingestMessage(connectionId, legacy)).resolves.toBe(true);
+    await expect(ingestMessage(connectionId, { ...legacy, providerMessageId: crypto.randomUUID() })).resolves.toBe(false);
+    const rows = await db.select().from(ticketMessages).where(eq(ticketMessages.messageIdHeader, legacy.messageIdHeader!));
+    expect(rows).toMatchObject([{ providerMessageId: legacy.providerMessageId }]);
+  });
+
   it("threads a second message into the existing ticket for the same thread", async () => {
     const threadId = crypto.randomUUID();
     await ingestMessage(connectionId, buildMessage({ providerThreadId: threadId }));

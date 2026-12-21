@@ -1,6 +1,7 @@
 import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { auth } from "@/lib/auth/server";
+import { CoBrand } from "@/components/branding/co-brand";
 import { Logo } from "@/components/branding/logo";
 import { Nav } from "@/components/dashboard/nav";
 import { AccountDropdown } from "@/components/dashboard/account-dropdown";
@@ -47,33 +48,34 @@ export default async function DashboardLayout({ children }: { children: React.Re
   const defaultTheme = isThemeValue(themeCookie) ? themeCookie : "system";
 
   return (
-    <SidebarProvider defaultOpen={defaultOpen} className="h-svh overflow-hidden">
+    <SidebarProvider defaultOpen={defaultOpen} className="dashboard h-svh overflow-hidden" style={{ "--sidebar-width": "17rem" } as React.CSSProperties}>
       <Sidebar collapsible="icon">
-        <SidebarHeader className="overflow-hidden border-b px-3 py-4 group-data-[collapsible=icon]:px-1">
+        <SidebarHeader className="overflow-hidden border-b px-3 py-3 group-data-[collapsible=icon]:px-1">
           {/* Swap to the mark-only logo at rail width so the wordmark never clips. */}
-          <div className="flex items-center truncate group-data-[collapsible=icon]:justify-center">
-            <Logo className="group-data-[collapsible=icon]:hidden" />
+          <div className="flex min-w-0 items-center group-data-[collapsible=icon]:justify-center">
+            <CoBrand className="group-data-[collapsible=icon]:hidden" />
             <Logo variant="mark" className="hidden group-data-[collapsible=icon]:inline-flex" />
           </div>
         </SidebarHeader>
         <SidebarContent>
           <Nav role={role} />
         </SidebarContent>
-        <SidebarFooter className="border-t p-2 group-data-[collapsible=icon]:px-0">
+        <SidebarFooter className="hidden border-t p-2 md:flex group-data-[collapsible=icon]:px-0">
           <AccountDropdown name={userName} email={userEmail} initials={avatarInitials} />
         </SidebarFooter>
         <SidebarRail />
       </Sidebar>
-      <SidebarInset className="h-svh overflow-hidden">
+      <SidebarInset className="h-svh min-w-0 overflow-hidden">
         <div className="flex h-full min-h-0 flex-col">
-          <header className="flex shrink-0 items-center gap-3 border-b bg-background/95 px-3 py-2.5 backdrop-blur sm:px-5">
-            <SidebarTrigger />
+          <header className="flex h-14 shrink-0 items-center gap-2 border-b bg-background px-2 sm:px-5">
+            <SidebarTrigger className="size-11" />
             <div className="flex min-w-0 items-center gap-2 md:hidden">
-              <Logo size="sm" />
+              <Logo variant="mark" size="sm" /><span className="truncate text-sm font-medium">Support Hub</span>
             </div>
             <ThemeToggle defaultTheme={defaultTheme} className="ml-auto" />
+            <div className="md:hidden"><AccountDropdown name={userName} email={userEmail} initials={avatarInitials} compact /></div>
           </header>
-          <main className="min-h-0 flex-1 overflow-y-auto bg-muted/20 px-4 py-5 sm:px-6 sm:py-7 lg:px-8">{children}</main>
+          <div className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-background px-4 py-4 [scrollbar-gutter:stable] sm:px-6 lg:px-7">{children}</div>
         </div>
       </SidebarInset>
       <Toaster />

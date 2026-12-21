@@ -1,14 +1,15 @@
 "use client";
 
 import { useState } from "react";
-import { KeyRound } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { PageHeader } from "@/components/dashboard/page-header";
+import { ResponsiveDialog } from "@/components/dashboard/responsive-dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { changePassword } from "@/lib/auth/client";
+import { changePassword, useSession } from "@/lib/auth/client";
 
 export default function AccountPage() {
+  const { data: session } = useSession();
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [message, setMessage] = useState<string | null>(null);
@@ -42,5 +43,26 @@ export default function AccountPage() {
     }
   }
 
-  return <div className="mx-auto w-full max-w-2xl"><p className="text-xs text-muted-foreground">Account</p><h1 className="mt-1 text-xl font-semibold tracking-tight">My account</h1><p className="mt-1 text-sm text-muted-foreground">Keep your sign-in secure.</p><Card className="mt-6"><CardHeader><CardTitle className="flex items-center gap-2"><KeyRound className="size-4 text-primary" /> Change password</CardTitle><CardDescription>Use at least 8 characters. Other active sessions will be signed out.</CardDescription></CardHeader><CardContent><form className="flex max-w-md flex-col gap-4" onSubmit={submit}><div className="flex flex-col gap-1.5"><Label htmlFor="current-password">Current password</Label><Input id="current-password" type="password" required value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} /></div><div className="flex flex-col gap-1.5"><Label htmlFor="new-password">New password</Label><Input id="new-password" type="password" minLength={8} required value={newPassword} onChange={(event) => setNewPassword(event.target.value)} /></div><Button disabled={busy} type="submit">{busy ? "Updating…" : "Change password"}</Button>{message ? <p className="text-sm text-muted-foreground">{message}</p> : null}</form></CardContent></Card></div>;
+
+  return (
+    <div className="mx-auto w-full max-w-2xl">
+      <PageHeader title="My account" description="Manage your sign-in credentials." action={
+        <ResponsiveDialog title="Change password" description="Use at least 8 characters. Other sessions will be signed out."
+          trigger={<Button>Change password</Button>}>
+          <form className="grid gap-3" onSubmit={submit}>
+            <Label htmlFor="current-password">Current password</Label>
+            <Input id="current-password" type="password" autoComplete="current-password" required value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} />
+            <Label htmlFor="new-password">New password</Label>
+            <Input id="new-password" type="password" autoComplete="new-password" minLength={8} required value={newPassword} onChange={(event) => setNewPassword(event.target.value)} />
+            <Button disabled={busy} type="submit">{busy ? "Updating…" : "Save password"}</Button>
+            {message ? <p role="status" className="text-sm text-muted-foreground">{message}</p> : null}
+          </form>
+        </ResponsiveDialog>
+      } />
+      <dl className="divide-y rounded-md border px-4 text-sm">
+        <div className="grid gap-1 py-3 sm:grid-cols-[8rem_1fr]"><dt className="text-muted-foreground">Name</dt><dd className="break-all">{session?.user.name ?? "…"}</dd></div>
+        <div className="grid gap-1 py-3 sm:grid-cols-[8rem_1fr]"><dt className="text-muted-foreground">Email</dt><dd data-testid="account-email" className="break-all">{session?.user.email ?? "…"}</dd></div>
+      </dl>
+    </div>
+  );
 }

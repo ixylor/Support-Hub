@@ -7,7 +7,7 @@ const nextConfig: NextConfig = {
   // the default `.next` would make the two instances fight over that lock
   // (or the test run would just reuse whichever one already holds it,
   // silently pointing E2E at the developer's server and its database).
-  ...(process.env.NEXT_DIST_DIR ? { distDir: process.env.NEXT_DIST_DIR } : {}),
+  ...(process.env.NEXT_DIST_DIR ? { distDir: process.env.NEXT_DIST_DIR, devIndicators: false } : {}),
 };
 
 export default nextConfig;

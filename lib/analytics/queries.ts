@@ -1,4 +1,4 @@
-import { asc, desc, eq, isNotNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import {
   agents,
@@ -71,7 +71,13 @@ function asDate(value: Date | string): Date {
   return value instanceof Date ? value : new Date(value);
 }
 
-export async function getAnalyticsSnapshot(): Promise<AnalyticsSnapshot> {
+export async function getAnalyticsSnapshot(days?: number): Promise<AnalyticsSnapshot> {
+  const since = days ? new Date(Date.now() - days * 86_400_000) : undefined;
+  const approvalSince = since ? or(
+    gte(ticketApprovals.decidedAt, since),
+    and(isNull(ticketApprovals.decidedAt), gte(ticketApprovals.createdAt, since)),
+  ) : undefined;
+  const logSince = since ? gte(llmLogs.createdAt, since) : undefined;
   const [
     ticketStatusRows,
     messageDirectionRows,
@@ -86,6 +92,7 @@ export async function getAnalyticsSnapshot(): Promise<AnalyticsSnapshot> {
         count: sql<number>`count(*)::int`,
       })
       .from(tickets)
+      .where(since ? gte(tickets.createdAt, since) : undefined)
       .groupBy(tickets.status)
       .orderBy(asc(tickets.status)),
     db
@@ -94,6 +101,7 @@ export async function getAnalyticsSnapshot(): Promise<AnalyticsSnapshot> {
         count: sql<number>`count(*)::int`,
       })
       .from(ticketMessages)
+      .where(since ? gte(ticketMessages.sentAt, since) : undefined)
       .groupBy(ticketMessages.direction)
       .orderBy(asc(ticketMessages.direction)),
     db
@@ -104,6 +112,7 @@ export async function getAnalyticsSnapshot(): Promise<AnalyticsSnapshot> {
         count: sql<number>`count(*)::int`,
       })
       .from(ticketApprovals)
+      .where(approvalSince)
       .groupBy(
         ticketApprovals.status,
         ticketApprovals.decision,
@@ -118,6 +127,7 @@ export async function getAnalyticsSnapshot(): Promise<AnalyticsSnapshot> {
       })
       .from(llmLogs)
       .leftJoin(agents, eq(agents.id, llmLogs.agentId))
+      .where(logSince)
       .groupBy(agents.id, agents.name)
       .orderBy(desc(sql`count(${llmLogs.id})`)),
     db
@@ -129,7 +139,7 @@ export async function getAnalyticsSnapshot(): Promise<AnalyticsSnapshot> {
       })
       .from(llmLogs)
       .leftJoin(agents, eq(agents.id, llmLogs.agentId))
-      .where(isNotNull(llmLogs.ticketId))
+      .where(and(isNotNull(llmLogs.ticketId), logSince))
       .orderBy(desc(llmLogs.createdAt))
       .limit(6),
     db
@@ -142,6 +152,7 @@ export async function getAnalyticsSnapshot(): Promise<AnalyticsSnapshot> {
         at: sql<Date>`coalesce(${ticketApprovals.decidedAt}, ${ticketApprovals.createdAt})`,
       })
       .from(ticketApprovals)
+      .where(approvalSince)
       .orderBy(desc(sql`coalesce(${ticketApprovals.decidedAt}, ${ticketApprovals.createdAt})`))
       .limit(6),
   ]);

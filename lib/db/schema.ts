@@ -20,7 +20,8 @@ import { user } from "@/lib/auth/schema";
 export const mailboxProviderEnum = pgEnum("mailbox_provider", ["microsoft", "google"]);
 export const mailboxAuthModeEnum = pgEnum("mailbox_auth_mode", ["delegated", "application"]);
 export const mailboxSendModeEnum = pgEnum("mailbox_send_mode", ["send", "draft"]);
-export const messageDeliveryEnum = pgEnum("message_delivery", ["sent", "drafted"]);
+export const messageDeliveryEnum = pgEnum("message_delivery", ["sent", "drafted", "discarded"]);
+export const messageSentViaEnum = pgEnum("message_sent_via", ["support_hub", "outlook"]);
 export const mailboxStatusEnum = pgEnum("mailbox_status", [
   "active",
   "disconnected",
@@ -44,6 +45,7 @@ export const mailboxConnections = pgTable(
     // Opaque per-provider checkpoint (an ISO timestamp of the last message
     // ingested) so polling resumes without re-scanning the whole inbox.
     syncCursor: text("sync_cursor"),
+    sentSyncCursor: text("sent_sync_cursor"),
     lastPolledAt: timestamp("last_polled_at", { withTimezone: true }),
     lastError: text("last_error"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -171,8 +173,10 @@ export const ticketMessages = pgTable("ticket_messages", {
     .references(() => tickets.id, { onDelete: "cascade" }),
   direction: messageDirectionEnum("direction").notNull(),
   delivery: messageDeliveryEnum("delivery"),
+  sentVia: messageSentViaEnum("sent_via"),
   senderEmail: text("sender_email").notNull(),
   body: text("body").notNull(),
+  draftBody: text("draft_body"),
   bodyHtml: text("body_html"),
   workflowRequested: boolean("workflow_requested").notNull().default(false),
   providerMessageId: text("provider_message_id").notNull().unique(),

@@ -4,7 +4,7 @@ import { ticketAssignments, tickets } from "@/lib/db/schema";
 import { user } from "@/lib/auth/schema";
 import { prepareStatusChange } from "./change-status";
 import { lockReplyDelivery } from "./locks";
-import type { TicketStatus } from "./labels";
+import type { CATEGORY_LABELS, TicketStatus } from "./labels";
 import type { TicketPriority } from "./queries";
 
 export type AssignTicketInput = {
@@ -16,6 +16,7 @@ export type AssignTicketInput = {
   // Same three-way distinction: omitted leaves the ticket's current
   // priority untouched, an explicit null clears it.
   priority?: TicketPriority | null;
+  category?: keyof typeof CATEGORY_LABELS | null;
   status?: TicketStatus;
   remark?: string | null;
   assignedByUserId: string;
@@ -30,7 +31,7 @@ export type AssignTicketResult =
 // checking that the actor is an admin — this function only enforces that
 // the ticket and assignee exist.
 export async function assignTicket(input: AssignTicketInput): Promise<AssignTicketResult> {
-  const { ticketId, assigneeUserId, priority, status, remark, assignedByUserId } = input;
+  const { ticketId, assigneeUserId, priority, category, status, remark, assignedByUserId } = input;
 
   return (status === undefined ? db : lockDb).transaction(async (tx): Promise<AssignTicketResult> => {
     // Locked for the transaction so a concurrent assignment can't slip
@@ -60,7 +61,7 @@ export async function assignTicket(input: AssignTicketInput): Promise<AssignTick
       writeHistory = last?.remark !== trimmedRemark || last.assignedByUserId !== assignedByUserId
         || last.assignedToUserId !== resolvedAssigneeId || last.priority !== (priority ?? null);
     }
-    if (!writeHistory && status === undefined) return { ok: true };
+    if (!writeHistory && status === undefined && category === undefined) return { ok: true };
 
     if (assigneeUserId !== undefined && assigneeUserId !== null) {
       const [assignee] = await tx
@@ -84,6 +85,7 @@ export async function assignTicket(input: AssignTicketInput): Promise<AssignTick
       .set({
         ...(assigneeUserId === undefined ? {} : { assignedToUserId: assigneeUserId }),
         ...(priority === undefined ? {} : { priority }),
+        ...(category === undefined ? {} : { category }),
         ...(status === undefined ? {} : { status }),
       })
       .where(eq(tickets.id, ticketId));

@@ -2,6 +2,7 @@ import { asc, eq, inArray } from "drizzle-orm";
 import { user } from "@/lib/auth/schema";
 import { db } from "@/lib/db/client";
 import { agents, kbChunks, kbEntries, llmLogs, ticketApprovals } from "@/lib/db/schema";
+import { describeAgentResponse } from "./describe-agent-response";
 
 export interface TimelineEntry {
   id: string;
@@ -102,7 +103,7 @@ export async function getRunTimeline(ticketId: string): Promise<TimelineEntry[]>
       kind: "agent" as const,
       label: call.name ?? "Agent",
       status: "completed" as const,
-      detail: call.response,
+      ...describeAgentResponse(call.response),
     })),
     ...approvals.map(({ approval, reviewer }) => ({
       id: approval.id,

@@ -13,6 +13,7 @@ import { splitQuotedContent } from "@/lib/tickets/quote-trim";
 import { decodeHtmlEntities } from "@/lib/mail/html-to-text";
 import { decodeLegacyEmailText, splitEmailHtml } from "@/lib/mail/email-html";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+import type { TicketMessageWithAttachments } from "@/lib/tickets/queries";
 import { LocalTime } from "../local-time";
 import { EmailFrame } from "./email-frame";
 
@@ -39,16 +40,14 @@ export type MessageListAttachment = {
   sizeBytes: number;
 };
 
-export type MessageListItem = {
-  id: string;
-  direction: "inbound" | "outbound";
-  delivery: "sent" | "drafted" | null;
-  senderEmail: string;
-  body: string;
-  bodyHtml: string | null;
-  sentAt: Date;
-  attachments: MessageListAttachment[];
-};
+export type MessageListItem = TicketMessageWithAttachments;
+
+function deliveryLabel(message: MessageListItem): string {
+  if (message.direction === "inbound") return "Received";
+  if (message.delivery === "drafted") return "Saved as draft in Outlook";
+  if (message.delivery === "discarded") return "Draft discarded";
+  return message.sentVia === "outlook" || message.draftBody !== null ? "Sent from Outlook" : "Sent";
+}
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -62,12 +61,12 @@ function AttachmentItem({ attachment }: { attachment: MessageListAttachment }) {
 
   if (PREVIEWABLE_IMAGE_TYPES.has(mimeType)) {
     return (
-      <a href={href} target="_blank" rel="noopener noreferrer" className="block w-fit">
+      <a href={href} target="_blank" rel="noopener noreferrer" className="block w-fit max-w-full break-words">
         {/* eslint-disable-next-line @next/next/no-img-element -- attacker-controlled remote-ish content served from our own route, not an optimizable local asset */}
         <img
           src={href}
           alt={attachment.filename}
-          className="max-h-40 max-w-60 rounded-none border object-contain"
+          className="max-h-40 max-w-full rounded-none border object-contain"
         />
         <span className="mt-1 block text-xs text-muted-foreground">
           {attachment.filename} ({formatBytes(attachment.sizeBytes)})
@@ -82,7 +81,7 @@ function AttachmentItem({ attachment }: { attachment: MessageListAttachment }) {
       className="flex items-center gap-1.5 text-sm text-foreground underline underline-offset-2 hover:text-primary"
     >
       <PaperclipIcon className="size-3.5 shrink-0 text-muted-foreground" />
-      <span>
+      <span className="min-w-0 break-words">
         {attachment.filename} <span className="text-muted-foreground">({formatBytes(attachment.sizeBytes)})</span>
       </span>
     </a>
@@ -100,7 +99,7 @@ function MessageBody({ message }: { message: MessageListItem }) {
     : inbound ? splitQuotedContent(text) : { visible: text, quoted: null };
   const renderBody = (value: string, history = false) => html?.visible
     ? <EmailFrame markup={value} title={history ? "Quoted email history" : `Email from ${message.senderEmail}`} />
-    : <p className="max-w-[72ch] whitespace-pre-wrap break-words text-sm leading-relaxed">{value}</p>;
+    : <p className="max-w-[70ch] whitespace-pre-wrap break-words text-sm leading-[1.6]">{value}</p>;
   if (!quoted) return renderBody(visible);
 
   return (
@@ -108,7 +107,7 @@ function MessageBody({ message }: { message: MessageListItem }) {
       {renderBody(visible)}
       <Collapsible>
         <CollapsibleTrigger className="group mt-2 flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground">
-          <ChevronDownIcon className="size-3 transition-transform group-data-[panel-open]:rotate-180" />
+          <ChevronDownIcon className="size-3 group-data-[panel-open]:rotate-180" />
           <span className="group-data-[panel-open]:hidden">Show quoted text</span>
           <span className="hidden group-data-[panel-open]:inline">Hide quoted text</span>
         </CollapsibleTrigger>
@@ -124,20 +123,35 @@ export function MessageList({ messages }: { messages: MessageListItem[] }) {
   return (
     <div className="flex min-w-0 flex-col gap-4">
       {messages.length === 0 ? <p className="rounded-lg border p-6 text-sm text-muted-foreground">No messages yet.</p> : null}
-      {messages.map((message) => (
-        <Card key={message.id} size="sm" className={message.direction === "outbound" ? "border-l-2 border-l-primary/60 bg-primary/[.03]" : ""}>
-          <CardHeader className="flex flex-row flex-wrap items-center gap-3">
+      {messages.map((message, index) => (
+        <Card key={message.id} size="sm" className={message.direction === "outbound" ? "rounded-md gap-0 py-2.5 bg-primary/[.04] shadow-none" : "rounded-md gap-0 py-2.5 bg-card shadow-none"}>
+          <Collapsible defaultOpen={index === messages.length - 1}>
+          <CardHeader className="min-w-0"><CollapsibleTrigger className="group flex min-h-11 w-full min-w-0 flex-wrap items-center gap-2 text-left">
             <Avatar><AvatarFallback>{message.senderEmail.slice(0, 2).toUpperCase()}</AvatarFallback></Avatar>
             <div className="min-w-0 flex-1">
               <p className="break-words text-sm font-medium">{message.senderEmail}</p>
               <p className="text-xs text-muted-foreground">{message.direction === "inbound" ? "Customer" : "Support"} · <LocalTime at={message.sentAt} /></p>
             </div>
-            <Badge variant={message.delivery === "drafted" ? "secondary" : "outline"} className="normal-case tracking-normal">
-              {message.delivery === "drafted" ? "Draft saved in Outlook" : message.direction === "inbound" ? "Received" : "Sent"}
-            </Badge>
-          </CardHeader>
-          <CardContent>
+            {message.direction === "outbound" ? <Badge variant="secondary" className="max-w-full whitespace-normal">{deliveryLabel(message)}</Badge> : null}
+            <ChevronDownIcon className="size-4 shrink-0 text-muted-foreground group-data-[panel-open]:rotate-180" />
+          </CollapsibleTrigger></CardHeader>
+          <CollapsibleContent><CardContent className="pt-2 pb-1.5">
             <MessageBody message={message} />
+            {message.draftBody !== null && message.draftBody !== message.body ? (
+              <Collapsible>
+                <CollapsibleTrigger className="group mt-2 flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground">
+                  <ChevronDownIcon className="size-3 group-data-[panel-open]:rotate-180" />
+                  Edited in Outlook
+                  <span className="group-data-[panel-open]:hidden">· Show original draft</span>
+                  <span className="hidden group-data-[panel-open]:inline">· Hide original draft</span>
+                </CollapsibleTrigger>
+                <CollapsibleContent>
+                  <p className="mt-2 max-w-[70ch] whitespace-pre-wrap break-words border-l-2 pl-3 text-sm text-muted-foreground">
+                    {message.draftBody}
+                  </p>
+                </CollapsibleContent>
+              </Collapsible>
+            ) : null}
             {message.attachments.length > 0 ? (
               <ul className="mt-3 flex flex-col gap-2 border-t pt-3">
                 {message.attachments.map((attachment) => (
@@ -147,7 +161,8 @@ export function MessageList({ messages }: { messages: MessageListItem[] }) {
                 ))}
               </ul>
             ) : null}
-          </CardContent>
+          </CardContent></CollapsibleContent>
+          </Collapsible>
         </Card>
       ))}
     </div>

@@ -11,18 +11,20 @@ const mocks = vi.hoisted(() => ({
   updateSyncCursor: vi.fn(),
   getNewMessages: vi.fn(),
   ingestMessage: vi.fn(),
+  syncOutlookSent: vi.fn(),
 }));
 vi.mock("@/lib/mailbox/access-token", () => ({ getAccessToken: mocks.getAccessToken }));
 vi.mock("@/lib/mailbox/connection", () => mocks);
 vi.mock("@/lib/ingestion/providers", () => ({ getMailProvider: () => ({ getNewMessages: mocks.getNewMessages }) }));
 vi.mock("./ingest-message", () => ({ ingestMessage: mocks.ingestMessage }));
+vi.mock("./sync-outlook-sent", () => ({ syncOutlookSent: mocks.syncOutlookSent }));
 
 function mailbox(id: string): MailboxConnection {
   return {
     id, provider: "microsoft", authMode: "application", mailboxAddress: `${id}@example.com`,
     sendMode: "send", delegatedVia: null,
     encryptedRefreshToken: null, connectedByUserId: "admin", status: "active", syncCursor: "previous",
-    lastPolledAt: null, lastError: null, createdAt: new Date(), updatedAt: new Date(),
+    sentSyncCursor: null, lastPolledAt: null, lastError: null, createdAt: new Date(), updatedAt: new Date(),
   };
 }
 
@@ -100,6 +102,7 @@ describe("mailbox polling", () => {
     ]);
     expect(mocks.listMailboxConnections).toHaveBeenCalledWith("active");
     expect(mocks.ingestMessage).toHaveBeenCalledExactlyOnceWith(personal.id, message("one"));
+    expect(mocks.syncOutlookSent).toHaveBeenCalledWith(personal, "app-token", undefined);
     expect(mocks.recordPollResult).toHaveBeenCalledWith(support.id, { error: denied });
     expect(mocks.recordPollResult).toHaveBeenCalledWith(unavailable.id, { error: transient });
     expect(mocks.recordPollResult).toHaveBeenCalledWith(personal.id, { error: null });

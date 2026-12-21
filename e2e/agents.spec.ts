@@ -30,17 +30,18 @@ test.describe("agents settings", () => {
     await page.getByLabel("Email").fill(email);
     await page.getByLabel("Password").fill(password);
     await page.getByRole("button", { name: "Sign in" }).click();
-    await page.waitForURL("/dashboard");
+    await page.waitForURL(/\/dashboard(?:\/setup)?$/);
   }
 
   test("an admin edits an agent prompt and sees the version increment", async ({ page }) => {
     await signIn(page, adminEmail);
     await page.goto("/dashboard/settings/agents");
 
+    await page.getByRole("link", { name: /triage/i }).click();
     const triage = page.getByTestId("agent-card-triage");
     const before = Number((await triage.getByTestId("agent-prompt-version").innerText()).match(/\d+/)?.[0]);
 
-    await triage.getByRole("textbox", { name: "Prompt" }).fill("A revised triage prompt.");
+    await triage.getByRole("textbox", { name: "Prompt" }).fill("A revised triage prompt. Revision " + (before + 1) + ".");
     await triage.getByRole("button", { name: "Save" }).click();
 
     await expect(triage.getByTestId("agent-prompt-version")).toHaveText(`Version ${before + 1}`);
@@ -57,6 +58,7 @@ test.describe("agents settings", () => {
     await signIn(page, adminEmail);
     await page.goto("/dashboard/settings/agents");
 
+    await page.getByRole("button", { name: "Workflow settings" }).click();
     const floor = page.getByLabel("Auto-approve above confidence");
     await expect(floor).toBeDisabled();
 

@@ -1,5 +1,7 @@
 "use client";
 
+import { useRouter } from "next/navigation";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -23,10 +25,14 @@ const DEFAULT_DEPLOYMENT_VALUE = "__default__";
 export function AgentCard({
   agent,
   deployments,
+  history,
 }: {
   agent: AgentConfig;
+  history: { version: number; content: string }[];
   deployments: { id: string; deploymentName: string }[];
 }) {
+  const router = useRouter();
+  const [viewingVersion, setViewingVersion] = useState<number | null>(null);
   const [prompt, setPrompt] = useState(agent.prompt);
   // The last server-confirmed prompt. This, not the original `agent` prop, is
   // the baseline `prompt` is diffed against — it's refreshed after every save
@@ -94,6 +100,7 @@ export function AgentCard({
         const payload = (await response.json().catch(() => null)) as { error?: string } | null;
         throw new Error(payload?.error ?? "Failed to save the agent.");
       }
+      router.refresh();
     } catch (saveError) {
       setError(saveError instanceof Error ? saveError.message : "Failed to save the agent.");
     } finally {
@@ -102,30 +109,31 @@ export function AgentCard({
     }
   }
 
+  const historicalPrompt = history.find((item) => item.version === viewingVersion)?.content;
+  const promptId = "prompt-" + agent.key;
+
   return (
-    <section
-      data-testid={`agent-card-${agent.key}`}
-      className="flex flex-col gap-4 rounded-lg border p-4"
-    >
-      <div className="flex items-start justify-between gap-4">
-        <div>
-          <h2 className="font-medium">{agent.name}</h2>
-          <p className="text-sm text-muted-foreground">{agent.description}</p>
+    <Tabs defaultValue="prompt" data-testid={"agent-card-" + agent.key} className="min-w-0">
+      <TabsList className="grid w-full max-w-sm grid-cols-2">
+        <TabsTrigger value="prompt">Prompt</TabsTrigger><TabsTrigger value="settings">Settings</TabsTrigger>
+      </TabsList>
+      <TabsContent value="prompt" className="mt-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <Label htmlFor={promptId}>Prompt</Label>
+          <select value={viewingVersion ?? ""} aria-label="Prompt version" className="min-h-11 max-w-full rounded-md border bg-background px-2"
+            onChange={(event) => setViewingVersion(event.target.value ? Number(event.target.value) : null)}>
+            <option value="">Active · Version {version}</option>
+            {history.filter((item) => item.version !== version).map((item) => <option key={item.version} value={item.version}>Version {item.version}</option>)}
+          </select>
         </div>
-        <Switch checked={isEnabled} onCheckedChange={setIsEnabled} aria-label="Enabled" />
-      </div>
-
-      <div className="flex flex-col gap-2">
-        <Label htmlFor={`prompt-${agent.key}`}>Prompt</Label>
-        <Textarea
-          id={`prompt-${agent.key}`}
-          value={prompt}
-          onChange={(event) => setPrompt(event.target.value)}
-          rows={12}
-        />
-      </div>
-
-      <div className="grid grid-cols-2 gap-4">
+        <Textarea id={promptId} value={historicalPrompt ?? prompt} readOnly={viewingVersion !== null}
+          onChange={(event) => setPrompt(event.target.value)} rows={12} />
+      </TabsContent>
+      <TabsContent value="settings" className="mt-4 space-y-4">
+        <label className="flex items-center justify-between gap-3 text-sm">Enabled
+          <Switch checked={isEnabled} onCheckedChange={setIsEnabled} aria-label="Enabled" />
+        </label>
+              <div className="grid sm:grid-cols-2 gap-4">
         <div className="flex flex-col gap-2">
           <Label htmlFor={`model-${agent.key}`}>Model</Label>
           <Select
@@ -163,15 +171,13 @@ export function AgentCard({
         </div>
       </div>
 
-      <div className="flex items-center gap-3">
-        <Button onClick={handleSave} disabled={saving}>
-          {saving ? "Saving..." : "Save"}
-        </Button>
-        <span data-testid="agent-prompt-version" className="text-sm text-muted-foreground">
-          Version {version}
-        </span>
-        {error ? <span className="text-sm text-destructive">{error}</span> : null}
+
+      </TabsContent>
+      <div className="mt-4 flex flex-wrap items-center gap-3">
+        <Button onClick={handleSave} disabled={saving}>{saving ? "Saving…" : "Save"}</Button>
+        <span data-testid="agent-prompt-version" className="text-sm text-muted-foreground">Version {version}</span>
+        {error ? <span role="alert" className="text-sm text-destructive">{error}</span> : null}
       </div>
-    </section>
+    </Tabs>
   );
 }

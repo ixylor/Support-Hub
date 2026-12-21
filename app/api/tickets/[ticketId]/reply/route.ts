@@ -9,6 +9,7 @@ import { runAgent } from "@/lib/workflow/run-agent";
 import { azureChatClient } from "@/lib/ai/chat";
 import { getTicketWithMessages, type TicketViewer } from "@/lib/tickets/queries";
 import { splitQuotedContent } from "@/lib/tickets/quote-trim";
+import { markWaitingForCustomer } from "@/lib/tickets/reply-status";
 
 import { lockReplyDelivery, lockTicket, tryDraftLock } from "@/lib/tickets/locks";
 import { supersedePendingApprovals } from "@/lib/workflow/approvals";
@@ -61,7 +62,7 @@ export async function POST(
       const blocked = await getReplyBlockReason(ticketId, tx);
       if (blocked) return NextResponse.json({ error: blocked }, { status: 409 });
 
-      const thread = ticket.messages.filter((message) => message.delivery !== "drafted");
+      const thread = ticket.messages.filter((message) => message.delivery !== "drafted" && message.delivery !== "discarded");
       if (!thread.length) return NextResponse.json({ error: "Wait for a customer email first." }, { status: 409 });
       const messages = formatThread(thread.map((message) => ({
         direction: message.direction,
@@ -133,7 +134,7 @@ export async function POST(
         providerMessageId: ticketMessages.providerMessageId,
         messageIdHeader: ticketMessages.messageIdHeader,
       }).from(ticketMessages)
-        .where(and(eq(ticketMessages.ticketId, ticketId), sql`${ticketMessages.delivery} IS DISTINCT FROM 'drafted'`))
+        .where(and(eq(ticketMessages.ticketId, ticketId), sql`(${ticketMessages.delivery} IS NULL OR ${ticketMessages.delivery} = 'sent')`))
         .orderBy(asc(ticketMessages.sentAt), asc(ticketMessages.id));
       const inbound = thread.findLast((message) => message.direction === "inbound");
 
@@ -169,6 +170,7 @@ export async function POST(
           ticketId,
           direction: "outbound",
           delivery: sent.delivery,
+          sentVia: "support_hub",
           senderEmail: mailbox.address,
           body,
           providerMessageId: sent.providerMessageId,
@@ -181,8 +183,11 @@ export async function POST(
           completedAt: new Date(),
         }).where(eq(ticketSendAttempts.id, attempt.id));
         if (superseded && current.status === "pending_review") {
-          await tx.update(tickets).set({ status: sent.delivery === "drafted" ? "approved" : "waiting_on_customer" })
-            .where(eq(tickets.id, ticketId));
+          if (sent.delivery === "drafted") {
+            await tx.update(tickets).set({ status: "approved" }).where(eq(tickets.id, ticketId));
+          } else {
+            await markWaitingForCustomer(ticketId, tx);
+          }
         }
         return { ok: true, messageId: message.id, delivery: sent.delivery };
       });

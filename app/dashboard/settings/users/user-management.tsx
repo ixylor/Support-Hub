@@ -1,15 +1,18 @@
 "use client";
 
-import { Fragment, useState } from "react";
-import { KeyRound, LoaderCircle, Plus, UserRound, UsersRound, X } from "lucide-react";
+import { useState } from "react";
+import { LoaderCircle, Plus } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+
+import { PageHeader } from "@/components/dashboard/page-header";
+import { ResponsiveDialog } from "@/components/dashboard/responsive-dialog";
+import { ResponsiveList } from "@/components/dashboard/responsive-list";
+import { RowActions } from "@/components/dashboard/row-actions";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 
 type ManagedUser = { id: string; name: string; email: string; role: string; createdAt: string };
 type ApiPayload = { error?: string; user?: Partial<ManagedUser> };
@@ -17,6 +20,8 @@ type ApiPayload = { error?: string; user?: Partial<ManagedUser> };
 export function UserManagement({ initialUsers }: { initialUsers: ManagedUser[] }) {
   const [users, setUsers] = useState(initialUsers);
   const [form, setForm] = useState({ name: "", email: "", password: "", role: "agent" });
+  const [creating, setCreating] = useState(false);
+  const [roleTarget, setRoleTarget] = useState<ManagedUser | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
@@ -56,6 +61,7 @@ export function UserManagement({ initialUsers }: { initialUsers: ManagedUser[] }
         setUsers((current) => [createdUser, ...current]);
       }
       setForm({ name: "", email: "", password: "", role: "agent" });
+      setCreating(false);
       showMessage("User created. They can sign in with the credentials you provided.");
     } catch (error) {
       showMessage(error instanceof Error ? error.message : "Could not create user.", "destructive");
@@ -71,6 +77,7 @@ export function UserManagement({ initialUsers }: { initialUsers: ManagedUser[] }
     try {
       await request("PATCH", { userId, role });
       setUsers((current) => current.map((item) => (item.id === userId ? { ...item, role } : item)));
+      setRoleTarget(null);
       showMessage("Role updated.");
     } catch (error) {
       showMessage(error instanceof Error ? error.message : "Could not update role.", "destructive");
@@ -98,125 +105,17 @@ export function UserManagement({ initialUsers }: { initialUsers: ManagedUser[] }
     }
   }
 
+  const feedback = message ? (
+    <Alert variant={messageTone} aria-live="polite"><AlertDescription>{message}</AlertDescription></Alert>
+  ) : null;
+  const resetTarget = users.find((item) => item.id === editing);
+
   return (
-    <div className="mx-auto flex w-full max-w-6xl flex-col gap-6">
-      <div>
-        <p className="text-xs text-muted-foreground">Administration</p>
-        <h1 className="mt-1 text-xl font-semibold tracking-tight">Users</h1>
-        <p className="mt-1 text-sm text-muted-foreground">Add teammates, manage access, and reset credentials.</p>
-      </div>
-
-      {message ? (
-        <Alert variant={messageTone} aria-live="polite">
-          <AlertDescription>{message}</AlertDescription>
-        </Alert>
-      ) : null}
-
-      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_360px]">
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <UsersRound className="size-4 text-primary" /> Team members
-            </CardTitle>
-            <CardDescription>Only admins can change roles or reset passwords.</CardDescription>
-          </CardHeader>
-          <CardContent className="p-0">
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Member</TableHead>
-                  <TableHead>Role</TableHead>
-                  <TableHead className="text-right">Actions</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {users.map((item) => (
-                  <Fragment key={item.id}>
-                    <TableRow>
-                      <TableCell className="min-w-56">
-                        <div className="flex items-center gap-3">
-                          <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-muted">
-                            <UserRound className="size-4 text-muted-foreground" />
-                          </span>
-                          <div className="min-w-0">
-                            <p className="truncate text-sm font-medium">{item.name}</p>
-                            <p className="truncate text-xs text-muted-foreground">{item.email}</p>
-                          </div>
-                        </div>
-                      </TableCell>
-                      <TableCell>
-                        <div className="flex items-center gap-2">
-                          <Badge variant={item.role === "admin" ? "default" : "secondary"}>{item.role}</Badge>
-                          <Select value={item.role} onValueChange={(value) => updateUser(item.id, value)} disabled={busy}>
-                            <SelectTrigger aria-label={`Role for ${item.name}`} size="sm" className="w-24">
-                              <SelectValue />
-                            </SelectTrigger>
-                            <SelectContent>
-                              <SelectItem value="agent">Agent</SelectItem>
-                              <SelectItem value="admin">Admin</SelectItem>
-                            </SelectContent>
-                          </Select>
-                        </div>
-                      </TableCell>
-                      <TableCell className="text-right">
-                        <Button
-                          size="icon-sm"
-                          variant="ghost"
-                          aria-label={`Reset password for ${item.name}`}
-                          onClick={() => {
-                            setEditing(item.id);
-                            setPassword("");
-                          }}
-                          disabled={busy}
-                        >
-                          <KeyRound />
-                        </Button>
-                      </TableCell>
-                    </TableRow>
-                    {editing === item.id ? (
-                      <TableRow>
-                      <TableCell colSpan={3} className="bg-muted/30">
-                        <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-                          <Label htmlFor={`reset-password-${item.id}`} className="sr-only">
-                            New password for {item.name}
-                          </Label>
-                          <Input
-                            id={`reset-password-${item.id}`}
-                            autoFocus
-                            type="password"
-                            minLength={8}
-                            placeholder="New password (8+ characters)"
-                            value={password}
-                            onChange={(event) => setPassword(event.target.value)}
-                            className="sm:max-w-xs"
-                          />
-                          <Button size="sm" disabled={busy} onClick={() => resetPassword(item.id)}>
-                            {busy ? <LoaderCircle className="animate-spin" /> : <KeyRound />}
-                            Save password
-                          </Button>
-                          <Button size="sm" variant="ghost" disabled={busy} onClick={() => setEditing(null)}>
-                            <X /> Cancel
-                          </Button>
-                        </div>
-                      </TableCell>
-                      </TableRow>
-                    ) : null}
-                  </Fragment>
-                ))}
-              </TableBody>
-            </Table>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <Plus className="size-4 text-primary" /> Add a teammate
-            </CardTitle>
-            <CardDescription>Create an account with a temporary password.</CardDescription>
-          </CardHeader>
-          <CardContent>
-            <form className="flex flex-col gap-3" onSubmit={createUser}>
+    <div className="mx-auto w-full max-w-6xl space-y-4">
+      <PageHeader title="Users" description="Manage teammate access and sign-in credentials." action={
+        <ResponsiveDialog title="Add teammate" description="Create an account with a temporary password."
+          open={creating} onOpenChange={setCreating} trigger={<Button><Plus /> Add teammate</Button>}>
+          <form className="flex flex-col gap-3" onSubmit={createUser}>
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="user-name">Name</Label>
                 <Input id="user-name" required value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} />
@@ -244,9 +143,41 @@ export function UserManagement({ initialUsers }: { initialUsers: ManagedUser[] }
                 Create user
               </Button>
             </form>
-          </CardContent>
-        </Card>
-      </div>
+          {feedback}
+        </ResponsiveDialog>
+      } />
+      {!creating && !editing && !roleTarget ? feedback : null}
+      <ResponsiveList actions columns={[{ name: "Name", width: "32%" }, { name: "Email" }, { name: "Role", width: "18%" }]}
+        rows={users.map((item) => {
+          const role = item.role === "admin" ? "Admin" : "Agent";
+          const title = <span title={item.name}>{item.name}</span>;
+          const email = <span title={item.email}>{item.email}</span>;
+          return {
+            id: item.id, title, meta: <>{email} · {role}</>, cells: [title, email, role],
+            actions: <RowActions label={"Actions for " + item.name}>
+              <DropdownMenuItem disabled={busy} onClick={() => { setMessage(null); setRoleTarget(item); }}>Change role</DropdownMenuItem>
+              <DropdownMenuItem disabled={busy} onClick={() => { setMessage(null); setPassword(""); setEditing(item.id); }}>Reset password</DropdownMenuItem>
+            </RowActions>,
+          };
+        })}
+      />
+      <ResponsiveDialog title="Change role" description={roleTarget?.email} open={!!roleTarget}
+        onOpenChange={(open) => { if (!open) setRoleTarget(null); }}>
+        {roleTarget ? <Select value={roleTarget.role} onValueChange={(value) => updateUser(roleTarget.id, value)} disabled={busy}>
+          <SelectTrigger aria-label="Role" className="w-full"><SelectValue /></SelectTrigger>
+          <SelectContent><SelectItem value="agent">Agent</SelectItem><SelectItem value="admin">Admin</SelectItem></SelectContent>
+        </Select> : null}
+        {feedback}
+      </ResponsiveDialog>
+      <ResponsiveDialog title="Reset password" description={resetTarget?.email} open={!!resetTarget}
+        onOpenChange={(open) => { if (!open) { setEditing(null); setPassword(""); } }}>
+        {resetTarget ? <form className="grid gap-3" onSubmit={(event) => { event.preventDefault(); void resetPassword(resetTarget.id); }}>
+          <Label htmlFor="reset-password">New password</Label>
+          <Input id="reset-password" type="password" minLength={8} required value={password} onChange={(event) => setPassword(event.target.value)} />
+          <Button type="submit" disabled={busy}>Save password</Button>
+        </form> : null}
+        {feedback}
+      </ResponsiveDialog>
     </div>
   );
 }

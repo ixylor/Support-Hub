@@ -18,6 +18,7 @@ import { toast } from "@/components/ui/toast";
 import { allowedTicketStatuses } from "@/lib/tickets/status-transitions";
 import { Spinner } from "@/components/ui/spinner";
 import {
+  CATEGORY_LABELS,
   PRIORITIES,
   PRIORITY_LABELS,
   PRIORITY_VARIANTS,
@@ -33,13 +34,14 @@ import { AssigneeCombobox } from "./assignee-combobox";
 type AssignPayload = {
   assigneeUserId?: string | null;
   priority?: TicketPriority | null;
+  category?: keyof typeof CATEGORY_LABELS | null;
 };
 
 type StatusPayload = { status: TicketStatus };
 
 function StatusBadge({ status, title }: { status: TicketStatus; title?: string }) {
   return (
-    <Badge variant={STATUS_VARIANTS[status]} className="normal-case tracking-normal" title={title}>
+    <Badge variant={STATUS_VARIANTS[status]} title={title}>
       <span aria-hidden="true" className={cn("size-1.5 rounded-full", STATUS_DOT_COLORS[status])} />
       {STATUS_LABELS[status]}
     </Badge>
@@ -122,7 +124,7 @@ function useStatusUpdate(ticketId: string) {
 // A cell that looks like plain text until you hover it, the way GitHub's
 // sidebar fields do.
 const TRIGGER_CLASS =
-  "-mx-2 flex w-full items-center gap-1.5 rounded-sm px-2 py-1 text-left text-sm transition-colors hover:bg-muted focus-visible:bg-muted focus-visible:outline-none disabled:opacity-60";
+  "flex min-h-11 w-full items-center gap-1.5 rounded-sm px-2 py-1 text-left text-sm transition-colors hover:bg-muted focus-visible:bg-muted disabled:opacity-60";
 
 function FailureMark({ failed }: { failed: string | null }) {
   return failed ? <span role="alert" className="whitespace-normal text-xs text-destructive">{failed}</span> : null;
@@ -207,7 +209,7 @@ export function PriorityPicker({
           >
             {saving ? <Spinner className="size-3.5" /> : null}
             {currentPriority ? (
-              <Badge variant={PRIORITY_VARIANTS[currentPriority]} className="normal-case tracking-normal">
+              <Badge variant={PRIORITY_VARIANTS[currentPriority]}>
                 {PRIORITY_LABELS[currentPriority]}
               </Badge>
             ) : (
@@ -240,7 +242,7 @@ export function PriorityPicker({
                   data-checked={value === currentPriority}
                   onSelect={() => choose(value)}
                 >
-                  <Badge variant={PRIORITY_VARIANTS[value]} className="normal-case tracking-normal">{PRIORITY_LABELS[value]}</Badge>
+                  <Badge variant={PRIORITY_VARIANTS[value]}>{PRIORITY_LABELS[value]}</Badge>
                 </CommandItem>
               ))}
             </CommandGroup>
@@ -255,10 +257,12 @@ export function StatusPicker({
   ticketId,
   currentStatus,
   isAdmin,
+  blockedReason,
 }: {
   ticketId: string;
   currentStatus: TicketStatus;
   isAdmin: boolean;
+  blockedReason?: string;
 }) {
   const [open, setOpen] = useState(false);
   const { submit, saving, failed } = useStatusUpdate(ticketId);
@@ -299,8 +303,9 @@ export function StatusPicker({
             <button
               type="button"
               className={TRIGGER_CLASS}
-              disabled={saving} aria-busy={saving} data-pause-ticket-refresh={saving ? "" : undefined}
-              aria-label={`Status ${STATUS_LABELS[currentStatus]}. Change.`}
+              disabled={saving || !!blockedReason} aria-busy={saving} data-pause-ticket-refresh={saving ? "" : undefined}
+            title={blockedReason}
+            aria-label={`Status ${STATUS_LABELS[currentStatus]}. Change.`}
             >
               {saving ? <Spinner className="size-3.5" /> : null}
               <StatusBadge status={currentStatus} />
@@ -334,5 +339,31 @@ export function StatusPicker({
         </PopoverContent>
       </Popover>
     </div>
+  );
+}
+
+export function CategoryPicker({ ticketId, category }: { ticketId: string; category: keyof typeof CATEGORY_LABELS | null }) {
+  const { submit, saving, failed } = useInlineAssign(ticketId);
+  return (
+    <div className="min-w-0">
+      <select aria-label="Category" className="min-h-11 w-full rounded-md border bg-background px-2 text-sm"
+        value={category ?? ""} disabled={saving} data-pause-ticket-refresh={saving ? "" : undefined}
+        onChange={(event) => submit({ category: (event.target.value || null) as keyof typeof CATEGORY_LABELS | null })}>
+        <option value="">No category</option>
+        {Object.entries(CATEGORY_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+      </select>
+      <FailureMark failed={failed} />
+    </div>
+  );
+}
+
+export function ResolveTicket({ ticketId, reason }: { ticketId: string; reason?: string }) {
+  const { submit, saving, failed } = useStatusUpdate(ticketId);
+  return (
+    <>
+      <Button variant="outline" title={reason} disabled={saving || !!reason}
+        data-pause-ticket-refresh={saving ? "" : undefined} onClick={() => submit({ status: "resolved" })}>Resolve</Button>
+      <FailureMark failed={failed} />
+    </>
   );
 }

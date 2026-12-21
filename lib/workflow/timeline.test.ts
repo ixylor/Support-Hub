@@ -52,7 +52,8 @@ describe("workflow timeline", () => {
     expect(entries[0]).toMatchObject({
       kind: "agent",
       status: "completed",
-      detail: '{"body":"Draft"}',
+      outcome: "Wrote a message",
+      detail: "Draft",
     });
     expect(entries[1]).toMatchObject({
       kind: "approval",

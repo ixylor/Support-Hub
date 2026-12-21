@@ -1,17 +1,13 @@
-import Link from "next/link";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import {
   Activity,
   Archive,
-  ArrowUpRight,
   Bot,
   CheckCircle2,
   Clock3,
   Inbox,
-  MessageSquareText,
   ShieldCheck,
-  TrendingUp,
   Workflow,
   XCircle,
 } from "lucide-react";
@@ -29,14 +25,9 @@ import {
   EmptyHeader,
   EmptyTitle,
 } from "@/components/ui/empty";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
+import { PageHeader } from "@/components/dashboard/page-header";
+import { ResponsiveList } from "@/components/dashboard/responsive-list";
+import { AnalyticsRange } from "./analytics-range";
 import { auth } from "@/lib/auth/server";
 import { getAnalyticsSnapshot, type AnalyticsSnapshot } from "@/lib/analytics/queries";
 import { STATUS_DOT_COLORS, STATUS_LABELS } from "@/lib/tickets/labels";
@@ -50,32 +41,13 @@ function formatNumber(value: number): string {
   return new Intl.NumberFormat("en-US").format(value);
 }
 
-function MetricCard({
-  label,
-  value,
-  description,
-  icon: Icon,
-  iconClassName = "text-primary",
-}: {
-  label: string;
-  value: string;
-  description: string;
-  icon: typeof Inbox;
-  iconClassName?: string;
-}) {
+function MetricCard({ label, value, description }: { label: string; value: string; description: string }) {
   return (
-    <Card size="sm">
-      <CardContent className="flex items-start justify-between gap-4">
-        <div className="min-w-0">
-          <p className="text-xs text-muted-foreground">{label}</p>
-          <p className="mt-3 text-xl font-semibold tracking-tight tabular-nums">{value}</p>
-          <p className="mt-1 text-xs text-muted-foreground">{description}</p>
-        </div>
-        <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-muted">
-          <Icon className={`size-5 ${iconClassName}`} />
-        </span>
-      </CardContent>
-    </Card>
+    <div className="min-w-0 rounded-md border bg-card p-3 sm:p-4">
+      <p className="text-[13px] text-muted-foreground">{label}</p>
+      <p className="mt-2 break-words text-xl font-semibold tabular-nums">{value}</p>
+      <p className="mt-1 text-[13px] text-muted-foreground">{description}</p>
+    </div>
   );
 }
 
@@ -83,7 +55,7 @@ function TicketHealth({ snapshot }: { snapshot: AnalyticsSnapshot }) {
   const maxCount = Math.max(...snapshot.ticketStatuses.map((item) => item.count), 1);
 
   return (
-    <Card className="min-w-0">
+    <Card size="sm" className="min-w-0 rounded-md">
       <CardHeader className="border-b">
         <CardTitle className="flex items-center gap-2"><Inbox className="size-4 text-primary" /> Ticket health</CardTitle>
         <CardDescription>Where conversations are in the support workflow.</CardDescription>
@@ -115,8 +87,8 @@ function TicketHealth({ snapshot }: { snapshot: AnalyticsSnapshot }) {
                 aria-valuenow={count}
               >
                 <div
-                  className={`h-full rounded-full transition-[width] ${STATUS_DOT_COLORS[status]}`}
-                  style={{ width: `${Math.max((count / maxCount) * 100, count > 0 ? 3 : 0)}%` }}
+                  className={`h-full rounded-full ${STATUS_DOT_COLORS[status]}`}
+                  style={{ width: `${(count / maxCount) * 100}%` }}
                 />
               </div>
             </div>
@@ -131,7 +103,7 @@ function ApprovalOverview({ snapshot }: { snapshot: AnalyticsSnapshot }) {
   const { approvalTotals } = snapshot;
 
   return (
-    <Card className="min-w-0">
+    <Card size="sm" className="min-w-0 rounded-md">
       <CardHeader className="border-b">
         <CardTitle className="flex items-center gap-2"><ShieldCheck className="size-4 text-primary" /> Approval control</CardTitle>
         <CardDescription>Human review and automated decision outcomes.</CardDescription>
@@ -144,7 +116,7 @@ function ApprovalOverview({ snapshot }: { snapshot: AnalyticsSnapshot }) {
               {approvalTotals.approvalRate === null ? "—" : `${approvalTotals.approvalRate}%`}
             </p>
           </div>
-          <Badge variant={approvalTotals.pending > 0 ? "outline" : "secondary"} className={approvalTotals.pending > 0 ? "text-warning" : undefined}>
+          <Badge variant={approvalTotals.pending > 0 ? "outline" : "secondary"} className={approvalTotals.pending > 0 ? "text-muted-foreground" : undefined}>
             <Clock3 /> {formatNumber(approvalTotals.pending)} pending
           </Badge>
         </div>
@@ -181,10 +153,10 @@ function DecisionStat({
 
 function WorkflowTable({ snapshot }: { snapshot: AnalyticsSnapshot }) {
   return (
-    <Card className="min-w-0">
+    <Card size="sm" className="min-w-0 rounded-md">
       <CardHeader className="border-b">
         <CardTitle className="flex items-center gap-2"><Workflow className="size-4 text-primary" /> Workflow throughput</CardTitle>
-        <CardDescription>LLM calls recorded by workflow agent.</CardDescription>
+        <CardDescription>Model calls recorded by workflow agent.</CardDescription>
       </CardHeader>
       <CardContent className="p-0">
         {snapshot.workflowAgents.length === 0 ? (
@@ -195,31 +167,15 @@ function WorkflowTable({ snapshot }: { snapshot: AnalyticsSnapshot }) {
             </EmptyHeader>
           </Empty>
         ) : (
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Agent</TableHead>
-                <TableHead className="text-right">Runs</TableHead>
-                <TableHead className="text-right">Last run</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {snapshot.workflowAgents.map((agent) => (
-                <TableRow key={agent.id ?? agent.name}>
-                  <TableCell>
-                    <div className="flex items-center gap-2">
-                      <span className="flex size-7 items-center justify-center rounded-md bg-primary/10 text-primary"><Bot className="size-3.5" /></span>
-                      <span className="font-medium">{agent.name}</span>
-                    </div>
-                  </TableCell>
-                  <TableCell className="text-right font-medium tabular-nums">{formatNumber(agent.calls)}</TableCell>
-                  <TableCell className="text-right text-xs text-muted-foreground">
-                    {agent.lastRunAt ? dateFormatter.format(agent.lastRunAt) : "—"}
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
+          <ResponsiveList columns={[{ name: "Agent" }, { name: "Runs", width: "16%" }, { name: "Last run", width: "34%" }]}
+            rows={snapshot.workflowAgents.map((agent) => {
+              const lastRun = agent.lastRunAt ? dateFormatter.format(agent.lastRunAt) : "No runs";
+              const title = <span title={agent.name}>{agent.name}</span>;
+              const calls = formatNumber(agent.calls);
+              return { id: agent.id ?? agent.name, title, meta: calls + " runs · " + lastRun,
+                cells: [title, <span key="count" className="tabular-nums">{calls}</span>, <span key="date" title={lastRun}>{lastRun}</span>] };
+            })}
+          />
         )}
       </CardContent>
     </Card>
@@ -228,7 +184,7 @@ function WorkflowTable({ snapshot }: { snapshot: AnalyticsSnapshot }) {
 
 function RecentActivity({ snapshot }: { snapshot: AnalyticsSnapshot }) {
   return (
-    <Card className="min-w-0">
+    <Card size="sm" className="min-w-0 rounded-md">
       <CardHeader className="border-b">
         <CardTitle className="flex items-center gap-2"><Activity className="size-4 text-primary" /> Recent activity</CardTitle>
         <CardDescription>The latest workflow and approval events.</CardDescription>
@@ -244,7 +200,7 @@ function RecentActivity({ snapshot }: { snapshot: AnalyticsSnapshot }) {
         ) : (
           <div className="divide-y">
             {snapshot.recentActivity.map((activity) => (
-              <div key={activity.id} className="flex items-start gap-3 px-5 py-4">
+              <div key={activity.id} className="flex flex-wrap items-start gap-3 px-4 py-3">
                 <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-md bg-muted">
                   {activity.kind === "workflow" ? <Bot className="size-4 text-primary" /> : <ShieldCheck className="size-4 text-warning" />}
                 </span>
@@ -255,7 +211,7 @@ function RecentActivity({ snapshot }: { snapshot: AnalyticsSnapshot }) {
                   </div>
                   <p className="mt-1 text-xs capitalize text-muted-foreground">{activity.detail}</p>
                 </div>
-                <time className="shrink-0 text-right text-xs text-muted-foreground" dateTime={activity.at.toISOString()}>
+                <time className="ml-11 w-full text-xs md:ml-0 md:w-auto md:text-right text-muted-foreground" dateTime={activity.at.toISOString()}>
                   {dateFormatter.format(activity.at)}
                 </time>
               </div>
@@ -267,38 +223,29 @@ function RecentActivity({ snapshot }: { snapshot: AnalyticsSnapshot }) {
   );
 }
 
-export default async function AnalyticsPage() {
+export default async function AnalyticsPage({ searchParams }: { searchParams: Promise<{ range?: string }> }) {
   const session = await auth.api.getSession({ headers: await headers() });
   if (!session || (session.user as { role?: string }).role !== "admin") {
     redirect("/dashboard");
   }
 
-  const snapshot = await getAnalyticsSnapshot();
+  const { range } = await searchParams;
+  const days = range === "7" ? 7 : range === "30" ? 30 : range === "90" ? 90 : null;
+  const snapshot = await getAnalyticsSnapshot(days ?? undefined);
   const { ticketTotals, messageTotals, approvalTotals } = snapshot;
 
   return (
-    <div className="mx-auto flex w-full max-w-[1600px] flex-col gap-6">
-      <header className="flex flex-col gap-4 border-b pb-6 sm:flex-row sm:items-end sm:justify-between">
-        <div>
-          <p className="text-xs text-muted-foreground">Admin workspace</p>
-          <h1 className="mt-1 text-xl font-semibold tracking-tight">Analytics</h1>
-          <p className="mt-2 max-w-2xl text-sm leading-6 text-muted-foreground">
-            A live view of support volume, review decisions, and workflow throughput.
-          </p>
-        </div>
-        <Link href="/dashboard/tickets" className="inline-flex items-center gap-1.5 text-sm font-medium text-primary hover:underline hover:underline-offset-4">
-          Open ticket inbox <ArrowUpRight className="size-4" />
-        </Link>
-      </header>
-
-      <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4" aria-label="Key metrics">
-        <MetricCard label="All tickets" value={formatNumber(ticketTotals.total)} description={`${formatNumber(ticketTotals.open)} currently active`} icon={Inbox} />
-        <MetricCard label="Messages" value={formatNumber(messageTotals.total)} description={`${formatNumber(messageTotals.inbound)} inbound · ${formatNumber(messageTotals.outbound)} outbound`} icon={MessageSquareText} iconClassName="text-info" />
-        <MetricCard label="Pending review" value={formatNumber(ticketTotals.pendingReview)} description="Tickets waiting for a workflow decision" icon={Clock3} iconClassName="text-warning" />
-        <MetricCard label="Approval rate" value={approvalTotals.approvalRate === null ? "—" : `${approvalTotals.approvalRate}%`} description={`${formatNumber(approvalTotals.decided)} decisions recorded`} icon={TrendingUp} iconClassName="text-success" />
+    <div className="mx-auto flex w-full max-w-[1600px] flex-col gap-4 [&>header]:mb-0">
+      <PageHeader title="Analytics" description="Review support volume, decisions, and workflow activity."
+        action={<AnalyticsRange value={days ? String(days) : "all"} />} />
+      <section className="grid grid-cols-2 gap-2 lg:grid-cols-4 lg:gap-3" aria-label="Key metrics">
+        <MetricCard label="Tickets" value={formatNumber(ticketTotals.total)} description={formatNumber(ticketTotals.open) + " currently active"} />
+        <MetricCard label="Messages" value={formatNumber(messageTotals.total)} description={formatNumber(messageTotals.inbound) + " inbound · " + formatNumber(messageTotals.outbound) + " outbound"} />
+        <MetricCard label="Needs review" value={formatNumber(ticketTotals.pendingReview)} description="Tickets awaiting a decision" />
+        <MetricCard label="Approval rate" value={approvalTotals.approvalRate === null ? "—" : approvalTotals.approvalRate + "%"} description={formatNumber(approvalTotals.decided) + " decisions"} />
       </section>
 
-      <section className="grid gap-5 xl:grid-cols-2">
+      <section className="grid gap-5">
         <TicketHealth snapshot={snapshot} />
         <ApprovalOverview snapshot={snapshot} />
       </section>
@@ -308,9 +255,6 @@ export default async function AnalyticsPage() {
         <RecentActivity snapshot={snapshot} />
       </section>
 
-      <p className="flex items-center gap-2 text-xs text-muted-foreground">
-        <Activity className="size-3.5" /> Metrics are calculated from the current ticket, message, approval, and workflow records.
-      </p>
     </div>
   );
 }

@@ -13,11 +13,11 @@ const agentLinks = [
   { href: "/dashboard/tickets", label: "Tickets", icon: Inbox },
 ];
 const adminOnlyLinks = [
-  { href: "/dashboard/knowledge-base", label: "Knowledge Base", icon: BookOpen },
+  { href: "/dashboard/knowledge-base", label: "Knowledge base", icon: BookOpen },
   { href: "/dashboard/analytics", label: "Analytics", icon: BarChart3 },
   { href: "/dashboard/settings/agents", label: "Agents", icon: SlidersHorizontal },
   { href: "/dashboard/settings/integrations", label: "Integrations", icon: Cable },
-  { href: "/dashboard/settings/ai-provider", label: "AI Provider", icon: Bot },
+  { href: "/dashboard/settings/ai-provider", label: "Model provider", icon: Bot },
   { href: "/dashboard/settings/users", label: "Users", icon: UsersRound },
 ];
 

@@ -5,6 +5,9 @@ import { createMicrosoftGraphTransport } from "./microsoft-graph";
 
 vi.mock("@/lib/mailbox/access-token", () => ({ getAccessToken: vi.fn(async () => "app-token") }));
 
+const numberedReply = "Please check:\n1. Confirm a < b\n2. Restart.";
+const formattedList = "<ol><li>Confirm a &lt; b</li><li>Restart.</li></ol>";
+
 describe("Microsoft Graph transport", () => {
   afterEach(() => vi.unstubAllGlobals());
 
@@ -17,22 +20,21 @@ describe("Microsoft Graph transport", () => {
       id: "personal-connection", provider: "microsoft", authMode: "application",
       sendMode: "send", delegatedVia: null,
       mailboxAddress: "personal+alias@example.com", encryptedRefreshToken: null,
-      connectedByUserId: "admin", status: "active", syncCursor: null,
+      connectedByUserId: "admin", status: "active", syncCursor: null, sentSyncCursor: null,
       lastPolledAt: null, lastError: null, createdAt: new Date(), updatedAt: new Date(),
     };
     const transport = createMicrosoftGraphTransport(mailbox);
     await transport.verify();
     await expect(transport.send({
-      to: "customer@example.com", subject: "Re: Help", bodyText: "We can help.",
+      to: "customer@example.com", subject: "Re: Help", bodyText: numberedReply,
       threadId: "thread", replyToProviderMessageId: "original/id", inReplyTo: null, references: [],
     })).resolves.toMatchObject({ providerMessageId: expect.stringMatching(/^graph-sent-/), delivery: "sent" });
 
     const base = "https://graph.microsoft.com/v1.0/users/personal%2Balias%40example.com";
     expect(fetchMock.mock.calls[0][0]).toBe(`${base}/mailFolders/inbox?$select=id`);
     expect(fetchMock.mock.calls[1][0]).toBe(`${base}/messages/original%2Fid/reply`);
-    expect(fetchMock.mock.calls[1][1]).toMatchObject({
-      method: "POST", body: JSON.stringify({ comment: "We can help." }),
-    });
+    expect(fetchMock.mock.calls[1][1]).toMatchObject({ method: "POST" });
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body).comment).toContain(formattedList);
     expect(getAccessToken).toHaveBeenCalledTimes(2);
     expect(getAccessToken).toHaveBeenCalledWith(mailbox);
   });
@@ -44,17 +46,20 @@ describe("Microsoft Graph transport", () => {
       id: "shared-connection", provider: "microsoft", authMode: "delegated",
       sendMode: "draft", delegatedVia: "agent@example.com",
       mailboxAddress: "shared@example.com", encryptedRefreshToken: "unused",
-      connectedByUserId: "admin", status: "active", syncCursor: null,
+      connectedByUserId: "admin", status: "active", syncCursor: null, sentSyncCursor: null,
       lastPolledAt: null, lastError: null, createdAt: new Date(), updatedAt: new Date(),
     });
 
     await expect(transport.send({
-      to: "customer@example.com", subject: "Re: Help", bodyText: "We can help.",
+      to: "customer@example.com", subject: "Re: Help", bodyText: numberedReply,
       threadId: "thread", replyToProviderMessageId: "original/id", inReplyTo: null, references: [],
     })).resolves.toEqual({ providerMessageId: "draft-id", messageIdHeader: null, delivery: "drafted" });
     expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
       "https://graph.microsoft.com/v1.0/users/shared%40example.com/messages/original%2Fid/createReply",
-      expect.objectContaining({ method: "POST", body: JSON.stringify({ comment: "We can help." }) }),
+      expect.objectContaining({ method: "POST" }),
     );
+    const request = fetchMock.mock.calls[0][1];
+    expect(new Headers(request.headers).get("prefer")).toBe('IdType="ImmutableId"');
+    expect(JSON.parse(request.body).comment).toContain(formattedList);
   });
 });

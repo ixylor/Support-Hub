@@ -1,22 +1,18 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useId, useState, useTransition } from "react";
-import { Button } from "@/components/ui/button";
+import { useState, useTransition } from "react";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { toast } from "@/components/ui/toast";
-import { Spinner } from "@/components/ui/spinner";
 
 export function RunWorkflowButton({ ticketId, reason, retry }: { ticketId: string; reason?: string; retry: boolean }) {
   const router = useRouter();
-  const helpId = useId();
   const [refreshing, startRefresh] = useTransition();
   const [busy, setBusy] = useState(false);
-  const [status, setStatus] = useState<{ text: string; error?: boolean } | null>(null);
 
   async function run() {
     if (busy || refreshing || reason) return;
     setBusy(true);
-    setStatus(null);
     try {
       const response = await fetch(`/api/tickets/${ticketId}/run`, {
         method: "POST",
@@ -29,24 +25,19 @@ export function RunWorkflowButton({ ticketId, reason, retry }: { ticketId: strin
         return;
       }
       if (!response.ok) throw new Error(payload?.error ?? "Could not queue the workflow.");
-      setStatus({ text: "Workflow queued." });
+      toast.add({ description: "Workflow queued.", type: "success" });
       startRefresh(() => router.refresh());
     } catch (error) {
-      setStatus({ text: error instanceof Error ? error.message : "Could not queue the workflow.", error: true });
+      toast.add({ description: error instanceof Error ? error.message : "Could not queue the workflow.", type: "error" });
       startRefresh(() => router.refresh());
     } finally {
       setBusy(false);
     }
   }
 
-  return (
-    <div className="space-y-2" data-pause-ticket-refresh={busy ? "" : undefined}>
-      <Button size="sm" variant="outline" disabled={busy || refreshing || !!reason} aria-busy={busy}
-        aria-describedby={reason ? helpId : undefined} onClick={run}>
-        {busy ? <Spinner /> : null} {retry ? "Retry workflow" : "Run workflow"}
-      </Button>
-      {reason ? <p id={helpId} className="text-xs text-muted-foreground">{reason}</p> : null}
-      {status ? <p role={status.error ? "alert" : "status"} className={status.error ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>{status.text}</p> : null}
-    </div>
+  return reason ? null : (
+    <DropdownMenuItem disabled={busy || refreshing} onClick={run}>
+      {retry ? "Retry workflow" : "Run workflow again"}
+    </DropdownMenuItem>
   );
 }

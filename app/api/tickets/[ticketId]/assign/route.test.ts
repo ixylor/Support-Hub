@@ -143,6 +143,20 @@ describe("POST /api/tickets/[ticketId]/assign", () => {
     });
   });
 
+  it("validates, updates and clears category independently of assignment", async () => {
+    const ticketId = await createTicket();
+    await signedInAs(adminId, "admin");
+    const { POST } = await import("./route");
+    expect((await POST(post({ assigneeUserId: agentId, priority: "high" }), params(ticketId))).status).toBe(200);
+    expect((await POST(post({ category: "constructor" }), params(ticketId))).status).toBe(400);
+    expect((await POST(post({ category: "technical" }), params(ticketId))).status).toBe(200);
+    const [categorized] = await db.select().from(tickets).where(eq(tickets.id, ticketId));
+    expect(categorized).toMatchObject({ category: "technical", assignedToUserId: agentId, priority: "high" });
+    expect((await POST(post({ category: null }), params(ticketId))).status).toBe(200);
+    const [cleared] = await db.select().from(tickets).where(eq(tickets.id, ticketId));
+    expect(cleared).toMatchObject({ category: null, assignedToUserId: agentId, priority: "high" });
+  });
+
   it("lets an admin assign a ticket to themselves", async () => {
     const ticketId = await createTicket();
     await signedInAs(adminId, "admin");

@@ -37,7 +37,7 @@ test.describe("knowledge base", () => {
 
   test("an agent cannot reach the knowledge base", async ({ page }) => {
     await signIn(page, agentEmail);
-    await expect(page.getByRole("link", { name: "Knowledge Base" })).toHaveCount(0);
+    await expect(page.getByRole("link", { name: "Knowledge base" })).toHaveCount(0);
 
     await page.goto("/dashboard/knowledge-base");
     await expect(page).toHaveURL("/dashboard");
@@ -60,14 +60,16 @@ test.describe("knowledge base", () => {
     await signIn(page, adminEmail);
     await page.goto("/dashboard/knowledge-base");
 
-    await expect(page.getByText("AI provider not configured")).toBeVisible();
-    await expect(page.getByRole("button", { name: "Write article" })).toBeDisabled();
+    await expect(page.getByText("Configure a model provider to add and index articles.")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Add article" })).toBeDisabled();
   });
 
   test("an admin adds a free-form tag to the retrieval filter", async ({ page }) => {
     await signIn(page, adminEmail);
     await page.goto("/dashboard/knowledge-base");
 
+    await page.getByRole("button", { name: "Knowledge base actions" }).click();
+    await page.getByRole("menuitem", { name: "Test retrieval" }).click();
     const tagInput = page.getByRole("combobox", { name: "Filter by tags" });
     await tagInput.fill("warranty");
     await tagInput.press("Enter");
@@ -121,7 +123,7 @@ test.describe("knowledge base", () => {
 
     await row.getByRole("button", { name: "Actions" }).click();
     await page.getByRole("menuitem", { name: "Delete" }).click();
-    await page.getByRole("button", { name: "Delete document" }).click();
+    await page.getByRole("button", { name: "Delete article" }).click();
 
     await expect(row).toHaveCount(0);
   });

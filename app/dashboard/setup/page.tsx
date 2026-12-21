@@ -15,6 +15,7 @@ import { getAzureCredentials, getActiveDeployment } from "@/lib/ai/config";
 import { getMailboxReadiness, listMailboxConnections } from "@/lib/mailbox/connection";
 import { getWorkflowSettings } from "@/lib/workflow/settings";
 import { Badge } from "@/components/ui/badge";
+import { PageHeader } from "@/components/dashboard/page-header";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Progress, ProgressLabel, ProgressValue } from "@/components/ui/progress";
 import { buttonVariants } from "@/components/ui/button";
@@ -49,8 +50,8 @@ export default async function SetupPage() {
 
   const steps: SetupStep[] = [
     {
-      label: "AI provider",
-      description: "Connect Azure OpenAI and activate a chat deployment.",
+      label: "Model provider",
+      description: "Connect a model provider and activate a chat deployment.",
       href: "/dashboard/settings/ai-provider",
       ready: Boolean(azure && chat),
       icon: Sparkles,
@@ -79,18 +80,11 @@ export default async function SetupPage() {
 
   return (
     <div className="mx-auto w-full max-w-3xl space-y-6">
-      <div>
-        <p className="text-xs text-muted-foreground">First-time setup</p>
-        <h1 className="mt-1 text-xl font-semibold tracking-tight">
-          Let&apos;s get Support Hub ready.
-        </h1>
-        <p className="mt-2 max-w-2xl text-sm leading-6 text-muted-foreground">
-          Connect the services Support Hub needs to receive, understand, and send customer
-          conversations. You can revisit any step from Settings later.
-        </p>
-      </div>
+      <PageHeader title="Setup" description="Connect the services that receive tickets and draft replies." action={
+        ready ? <Link href="/dashboard/tickets" className={buttonVariants()}>Open tickets <ArrowRight /></Link> : null
+      } />
 
-      <Card>
+      <Card size="sm" className="rounded-md">
         <CardHeader className="border-b">
           <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
             <div>
@@ -113,13 +107,13 @@ export default async function SetupPage() {
             <Link
               key={label}
               href={href}
-              className="group flex items-center gap-4 px-5 py-5 transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset sm:px-6"
+              className="group flex items-center gap-4 px-5 py-5 hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset sm:px-6"
             >
               <span
                 className={`flex size-10 shrink-0 items-center justify-center rounded-lg ${
                   stepReady
                     ? "bg-success-subtle text-success"
-                    : "bg-warning-subtle text-warning"
+                    : "bg-muted text-muted-foreground"
                 }`}
               >
                 {stepReady ? <CheckCircle2 className="size-5" /> : <Icon className="size-5" />}
@@ -143,26 +137,13 @@ export default async function SetupPage() {
                     </span>
                   )}
                 </span>
-                <ArrowRight className="size-4 transition-transform group-hover:translate-x-0.5" />
+                <ArrowRight className="size-4 " />
               </span>
             </Link>
           ))}
         </CardContent>
       </Card>
 
-      {ready ? (
-        <div className="flex flex-col gap-3 rounded-xl border border-success/30 bg-success-subtle p-4 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <p className="text-sm font-medium">Your workspace is ready.</p>
-            <p className="mt-1 text-sm text-muted-foreground">
-              Start reviewing conversations in the inbox.
-            </p>
-          </div>
-          <Link href="/dashboard/tickets" className={buttonVariants({ size: "sm" })}>
-            Open tickets <ArrowRight />
-          </Link>
-        </div>
-      ) : null}
     </div>
   );
 }

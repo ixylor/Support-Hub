@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { getAccessToken } from "@/lib/mailbox/access-token";
 import type { MailboxConnection } from "@/lib/mailbox/connection";
-import { graphMailboxUrl, graphRequest, verifyMicrosoftMailbox } from "@/lib/ingestion/providers/microsoft-graph";
+import { graphMailboxUrl, graphRequest, IMMUTABLE_ID_PREFER, verifyMicrosoftMailbox } from "@/lib/ingestion/providers/microsoft-graph";
+import { textToEmailHtml } from "../text-to-html";
 import type { MailTransport } from "../transport";
 
 export function createMicrosoftGraphTransport(connection: MailboxConnection): MailTransport {
@@ -16,8 +17,8 @@ export function createMicrosoftGraphTransport(connection: MailboxConnection): Ma
       const path = `/messages/${encodeURIComponent(message.replyToProviderMessageId)}/${action}`;
       const response = await graphRequest(graphMailboxUrl(connection.mailboxAddress, path), token, action, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ comment: message.bodyText }),
+        headers: { "Content-Type": "application/json", Prefer: IMMUTABLE_ID_PREFER },
+        body: JSON.stringify({ comment: textToEmailHtml(message.bodyText) }),
       });
       if (action === "createReply") {
         const draft = await response.json() as { id?: string };

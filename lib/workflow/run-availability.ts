@@ -58,7 +58,8 @@ export async function getReplyBlockReason(ticketId: string, reader: Reader, acti
   const [sendingAttempt] = await reader.select({ id: ticketSendAttempts.id }).from(ticketSendAttempts).where(and(
     eq(ticketSendAttempts.ticketId, ticketId), eq(ticketSendAttempts.status, "sending"),
   )).limit(1);
-  if (run?.status === "queued" || run?.status === "running" || run?.status === "waiting_review" || sendingAttempt) {
+  // A run waiting on review does not block: replying or closing supersedes the pending review.
+  if (run?.status === "queued" || run?.status === "running" || sendingAttempt) {
     return REPLY_BUSY;
   }
 }

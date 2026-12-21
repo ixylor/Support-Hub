@@ -41,10 +41,6 @@ export default async function IntegrationsSettingsPage({
     : null;
 
   return (
-    <div className="max-w-2xl">
-      <h1 className="mb-4 text-xl font-semibold">Mailbox integration</h1>
-      {callbackError ? <p role="alert" className="mb-4 break-words text-sm text-destructive">{callbackError}</p> : null}
-      <IntegrationsForm connections={mailboxRows} configuredProviders={configuredProviders} credentialHints={credentialHints} origin={origin} />
-    </div>
+    <IntegrationsForm callbackError={callbackError} connections={mailboxRows} configuredProviders={configuredProviders} credentialHints={credentialHints} origin={origin} />
   );
 }

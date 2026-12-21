@@ -89,7 +89,8 @@ describe("Microsoft Graph application mailbox", () => {
     expect(result.messages[1]).toMatchObject({ bodyHtml: html, bodyText: "Hi there\nSecond paragraph." });
     expect(JSON.parse(result.nextCursor)).toEqual({ receivedAt: lastTimestamp, processedIds: ["second"] });
     expect(fetchMock.mock.calls[0][0]).toEqual(expect.stringContaining(`${messageUrl}?`));
-    expect(new Headers(fetchMock.mock.calls[0][1]?.headers).get("prefer")).toBe('outlook.body-content-type="html"');
+    expect(new Headers(fetchMock.mock.calls[0][1]?.headers).get("prefer"))
+      .toBe('outlook.body-content-type="html", IdType="ImmutableId"');
     expect(fetchMock.mock.calls[1][0]).toBe(`${mailboxUrl}/messages/first/attachments?$select=id,name,contentType,size`);
     expect(fetchMock.mock.calls[2][0]).toBe(nextLink);
   });

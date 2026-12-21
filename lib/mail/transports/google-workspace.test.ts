@@ -1,0 +1,38 @@
+import { afterEach, expect, it, vi } from "vitest";
+import type { MailboxConnection } from "@/lib/mailbox/connection";
+import { createGoogleWorkspaceTransport } from "./google-workspace";
+
+vi.mock("@/lib/mailbox/access-token", () => ({ getAccessToken: vi.fn(async () => "test-token") }));
+afterEach(() => vi.unstubAllGlobals());
+
+it("sends plain text and HTML alternatives while preserving Gmail threading", async () => {
+  const fetchMock = vi.fn()
+    .mockResolvedValueOnce(Response.json({ id: "sent" }))
+    .mockResolvedValueOnce(Response.json({ payload: { headers: [{ name: "Message-ID", value: "<sent@example.com>" }] } }));
+  vi.stubGlobal("fetch", fetchMock);
+  const mailbox: MailboxConnection = {
+    id: "gmail", provider: "google", mailboxAddress: "support@example.com", authMode: "delegated",
+    sendMode: "send", delegatedVia: null, encryptedRefreshToken: "unused", connectedByUserId: "admin",
+    status: "active", syncCursor: null, sentSyncCursor: null, lastPolledAt: null, lastError: null,
+    createdAt: new Date(), updatedAt: new Date(),
+  };
+  const bodyText = "1. Confirm a < b\n2) Continue";
+  await expect(createGoogleWorkspaceTransport(mailbox).send({
+    to: "customer@example.com", subject: "Re: Help", bodyText, threadId: "thread",
+    inReplyTo: "<latest@example.com>", references: ["<first@example.com>", "<latest@example.com>"],
+  })).resolves.toEqual({ providerMessageId: "sent", messageIdHeader: "<sent@example.com>", delivery: "sent" });
+  const payload = JSON.parse(fetchMock.mock.calls[0][1].body);
+  expect(payload.threadId).toBe("thread");
+  const mime = Buffer.from(payload.raw, "base64url").toString("utf8");
+  const boundary = mime.match(/multipart\/alternative; boundary="([^"]+)"/)?.[1];
+  expect(boundary).toBeTruthy();
+  const [headers, plain, html, closing] = mime.split("--" + boundary);
+  expect(headers).toContain("In-Reply-To: <latest@example.com>\r\n");
+  expect(headers).toContain("References: <first@example.com> <latest@example.com>\r\n");
+  expect(plain).toContain("Content-Type: text/plain; charset=UTF-8\r\n");
+  expect(Buffer.from(plain.split("\r\n\r\n")[1], "base64").toString("utf8")).toBe(bodyText);
+  expect(html).toContain("Content-Type: text/html; charset=UTF-8\r\n");
+  expect(Buffer.from(html.split("\r\n\r\n")[1], "base64").toString("utf8"))
+    .toContain("<ol><li>Confirm a &lt; b</li><li>Continue</li></ol>");
+  expect(closing).toBe("--\r\n");
+});

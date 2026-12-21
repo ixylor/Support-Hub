@@ -3,9 +3,8 @@
 import { Bot, CheckCircle2, ChevronDown, CircleDot, Clock3, RotateCcw, XCircle } from "lucide-react";
 import { useState } from "react";
 import { Badge } from "@/components/ui/badge";
-import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { Button } from "@/components/ui/button";
 import type { TimelineEntry } from "@/lib/workflow/timeline";
 import { LocalTime } from "../local-time";
 
@@ -29,7 +28,7 @@ function EntrySummary({ entry }: { entry: TimelineEntry }) {
       <span className="min-w-0 flex-1">
         <span className="flex flex-wrap items-center gap-2">
           <span className="text-sm font-medium">{REVIEW_LABELS[entry.label] ?? entry.label}</span>
-          <Badge variant={entry.status === "rejected" ? "destructive" : "secondary"} className="h-auto whitespace-normal break-words text-left normal-case tracking-normal">
+          <Badge variant={entry.status === "rejected" ? "destructive" : "secondary"} className="h-auto whitespace-normal break-words text-left">
             {entry.outcome ?? "Completed"}
           </Badge>
         </span>
@@ -40,44 +39,32 @@ function EntrySummary({ entry }: { entry: TimelineEntry }) {
 }
 
 export function RunTimeline({ entries }: { entries: TimelineEntry[] }) {
-  const [filter, setFilter] = useState("all");
-  const filtered = entries.filter(({ kind }) => filter === "all" || kind === (filter === "agents" ? "agent" : "approval"));
-
+  const [showAll, setShowAll] = useState(false);
+  const newest = [...entries].sort((a, b) => b.at.getTime() - a.at.getTime());
+  const visible = showAll ? newest : newest.slice(0, 5);
+  if (entries.length === 0) return (
+    <p className="flex items-center gap-2 py-2 text-sm text-muted-foreground"><CircleDot className="size-4" />No workflow activity yet.</p>
+  );
   return (
-    <Card size="sm">
-      <CardHeader>
-        <ToggleGroup value={[filter]} onValueChange={([next]) => { if (next) setFilter(next); }}
-          aria-label="Filter workflow activity" size="sm" variant="outline" spacing={0}>
-          <ToggleGroupItem className="normal-case tracking-normal data-pressed:bg-muted data-pressed:text-foreground" value="all">All</ToggleGroupItem>
-          <ToggleGroupItem className="normal-case tracking-normal data-pressed:bg-muted data-pressed:text-foreground" value="agents">Agents</ToggleGroupItem>
-          <ToggleGroupItem className="normal-case tracking-normal data-pressed:bg-muted data-pressed:text-foreground" value="reviews">Reviews</ToggleGroupItem>
-        </ToggleGroup>
-      </CardHeader>
-      <CardContent>
-        {filtered.length === 0 ? (
-          <p className="flex items-center gap-2 py-4 text-sm text-muted-foreground">
-            <CircleDot className="size-4" />{entries.length ? "No matching events." : "No workflow activity yet."}
-          </p>
-        ) : (
-          <ol className="divide-y">
-            {filtered.map((entry) => (
-              <li key={entry.id}>
-                {entry.detail ? (
-                  <Collapsible>
-                    <CollapsibleTrigger className="group flex w-full items-start gap-3 py-3 text-left">
-                      <EntrySummary entry={entry} />
-                      <ChevronDown className="mt-1 size-4 shrink-0 text-muted-foreground group-data-[panel-open]:rotate-180" />
-                    </CollapsibleTrigger>
-                    <CollapsibleContent>
-                      <p className="mb-3 ml-10 max-w-[72ch] whitespace-pre-wrap break-words text-sm text-muted-foreground">{entry.detail}</p>
-                    </CollapsibleContent>
-                  </Collapsible>
-                ) : <div className="flex items-start gap-3 py-3"><EntrySummary entry={entry} /></div>}
-              </li>
-            ))}
-          </ol>
-        )}
-      </CardContent>
-    </Card>
+    <>
+      <ol className="divide-y">
+        {visible.map((entry) => (
+          <li key={entry.id}>
+            {entry.detail ? (
+              <Collapsible>
+                <CollapsibleTrigger className="group flex min-h-11 w-full items-start gap-2 py-3 text-left">
+                  <EntrySummary entry={entry} />
+                  <ChevronDown className="mt-1 size-4 shrink-0 text-muted-foreground group-data-[panel-open]:rotate-180" />
+                </CollapsibleTrigger>
+                <CollapsibleContent>
+                  <p className="mb-3 ml-8 whitespace-pre-wrap break-words text-sm text-muted-foreground">{entry.detail}</p>
+                </CollapsibleContent>
+              </Collapsible>
+            ) : <div className="flex items-start gap-2 py-3"><EntrySummary entry={entry} /></div>}
+          </li>
+        ))}
+      </ol>
+      {entries.length > 5 ? <Button variant="ghost" onClick={() => setShowAll(!showAll)}>{showAll ? "Show recent" : "Show all"}</Button> : null}
+    </>
   );
 }

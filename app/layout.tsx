@@ -18,8 +18,8 @@ const geistMono = Geist_Mono({
 
 export const metadata: Metadata = {
   title: {
-    default: "Support Hub",
-    template: "%s | Support Hub",
+    default: "Support · Imeld",
+    template: "%s · Imeld",
   },
   description: "A focused workspace for managing customer support.",
 };

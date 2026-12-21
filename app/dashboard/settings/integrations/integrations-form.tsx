@@ -6,6 +6,11 @@ import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { PageHeader } from "@/components/dashboard/page-header";
+import { ResponsiveDialog } from "@/components/dashboard/responsive-dialog";
+import { ResponsiveList } from "@/components/dashboard/responsive-list";
+import { RowActions } from "@/components/dashboard/row-actions";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { Spinner } from "@/components/ui/spinner";
 import type { MailboxConnection, MailboxProvider } from "@/lib/mailbox/connection";
 import type { ConfiguredMailboxProviders, MailboxCredentialHints } from "@/lib/mailbox/oauth-credentials";
@@ -42,16 +47,20 @@ async function submit<T>(url: string, body: object, method = "POST"): Promise<T>
 
 export function IntegrationsForm({
   connections,
+  callbackError,
   configuredProviders,
   credentialHints,
   origin,
 }: {
   connections: MailboxRow[];
+  callbackError?: string | null;
   configuredProviders: ConfiguredMailboxProviders;
   credentialHints: MailboxCredentialHints;
   origin: string;
 }) {
   const router = useRouter();
+  const [panel, setPanel] = useState<"connect" | "credentials" | null>(null);
+  const [selected, setSelected] = useState<{ id: string; action: "settings" | "disconnect" } | null>(null);
   const [provider, setProvider] = useState<MailboxProvider>("microsoft");
   const [configured, setConfigured] = useState(configuredProviders);
   const [hints, setHints] = useState(credentialHints);
@@ -107,6 +116,7 @@ export function IntegrationsForm({
     const mailboxAddress = new FormData(event.currentTarget).get("mailboxAddress");
     void perform(authMode, async () => {
       await submit("/api/integrations/mailbox", { provider: "microsoft", mailboxAddress, authMode });
+      setPanel(null);
       refreshMailboxList();
     });
   }
@@ -114,6 +124,7 @@ export function IntegrationsForm({
   function disconnect(connectionId: string) {
     void perform(`disconnect:${connectionId}`, async () => {
       await submit("/api/integrations/mailbox/disconnect", { connectionId });
+      setSelected(null);
       refreshMailboxList();
     });
   }
@@ -125,64 +136,118 @@ export function IntegrationsForm({
     });
   }
 
+
+  const connection = connections.find(({ id }) => id === selected?.id);
+  const errorMessage = error ? <p role="alert" className="break-words text-sm text-destructive">{error}</p> : null;
+
   return (
-    <div className="flex flex-col gap-4">
-      {connections.length ? (
-        <ul className="divide-y rounded-lg border">
-          {connections.map((connection) => (
-            <li key={connection.id} className="flex flex-wrap items-start justify-between gap-3 p-4 text-sm">
-              <div className="min-w-0 space-y-1">
-                <p className="break-all font-medium">{connection.mailboxAddress}</p>
-                <div className="flex flex-wrap items-center gap-2 text-muted-foreground">
-                  {PROVIDER_LABELS[connection.provider]}
-                  <Badge variant={connection.status === "error" ? "destructive" : "outline"}>{connection.status === "active" ? "Active" : connection.status === "error" ? "Error" : "Disconnected"}</Badge>
-                </div>
-                <p className="break-all text-muted-foreground">
-                  {connection.authMode === "application" ? "App access" : `Signed in as ${connection.delegatedVia ?? connection.mailboxAddress}`}
-                </p>
-                {connection.provider === "google" ? <p className="text-muted-foreground">Replies are sent directly.</p> : (
-                <label className="flex items-center gap-2">
-                  Replies
-                  <select
-                    className="rounded-md border bg-background px-2 py-1"
-                    value={connection.sendMode}
-                    disabled={pending !== null}
-                    onChange={(event) => changeSendMode(connection.id, event.target.value as MailboxRow["sendMode"])}
-                  >
-                    <option value="send">Send</option>
-                    <option value="draft">Save draft in Outlook</option>
-                  </select>
-                  {pending === `mode:${connection.id}` ? <Spinner /> : null}
-                </label>
-                )}
-                <p className="text-muted-foreground">
-                  {connection.lastPolledAt
-                    ? <>Last checked <time dateTime={connection.lastPolledAt.toISOString()}>{checkTimeFormat.format(connection.lastPolledAt)} UTC</time></>
-                    : "Never checked"}
-                </p>
-                {connection.lastError ? <p className="break-words text-destructive">{connection.lastError}</p> : null}
-              </div>
-              <div className="flex flex-wrap gap-2">
-                {connection.provider === "microsoft" && connection.authMode === "delegated" && connection.status === "error" ? (
-                  <a className={buttonVariants({ variant: "outline", size: "sm" })}
-                    href={`${microsoftSignIn}&account=${encodeURIComponent(connection.delegatedVia ?? connection.mailboxAddress)}`}>
-                    Sign in again
-                  </a>
-                ) : null}
-                {connection.status !== "disconnected" ? (
-                  <Button variant="outline" size="sm" disabled={pending !== null} onClick={() => disconnect(connection.id)}>
-                    {pending === `disconnect:${connection.id}` ? <Spinner /> : null} Disconnect
-                  </Button>
-                ) : null}
-              </div>
-            </li>
-          ))}
-        </ul>
+    <div className="space-y-4">
+      <PageHeader title="Integrations" description="Connect and manage the mailboxes that receive support requests." action={
+        <div className="flex items-center gap-2">
+          <Button onClick={() => { setError(null); setPanel("connect"); }}>Connect mailbox</Button>
+          <RowActions label="Integration settings">
+            <DropdownMenuItem onClick={() => { setError(null); setPanel("credentials"); }}>Configure credentials</DropdownMenuItem>
+          </RowActions>
+        </div>
+      } />
+      {callbackError ? <p role="alert" className="break-words text-sm text-destructive">{callbackError}</p> : null}
+      {connections.length ? <ResponsiveList actions columns={[{ name: "Mailbox", width: "29%" }, { name: "Provider", width: "19%" },
+        { name: "Status", width: "14%" }, { name: "Replies", width: "15%" }, { name: "Last checked" }]}
+        rows={connections.map((mailbox) => {
+          const providerLabel = PROVIDER_LABELS[mailbox.provider];
+          const status = mailbox.status === "active" ? "Active" : mailbox.status === "error" ? "Error" : "Disconnected";
+          const address = <span title={mailbox.mailboxAddress}>{mailbox.mailboxAddress}</span>;
+          const checked = mailbox.lastPolledAt ? checkTimeFormat.format(mailbox.lastPolledAt) + " UTC" : "Never";
+          return {
+            id: mailbox.id, title: address, meta: providerLabel + " · " + status,
+            cells: [address, providerLabel, <Badge key="status" variant="secondary">{status}</Badge>,
+              mailbox.sendMode === "draft" ? "Save draft" : "Send", <span key="checked" title={checked}>{checked}</span>],
+            actions: <RowActions label={"Actions for " + mailbox.mailboxAddress}>
+              <DropdownMenuItem onClick={() => { setError(null); setSelected({ id: mailbox.id, action: "settings" }); }}>Mailbox settings</DropdownMenuItem>
+              {mailbox.provider === "microsoft" && mailbox.authMode === "delegated" && mailbox.status === "error" ?
+                <DropdownMenuItem render={<a href={microsoftSignIn + "&account=" + encodeURIComponent(mailbox.delegatedVia ?? mailbox.mailboxAddress)} />}>Sign in again</DropdownMenuItem> : null}
+              {mailbox.status !== "disconnected" ? <DropdownMenuItem variant="destructive" onClick={() => {
+                setError(null);
+                setSelected({ id: mailbox.id, action: "disconnect" });
+              }}>Disconnect</DropdownMenuItem> : null}
+            </RowActions>,
+          };
+        })}
+      /> : <p className="rounded-md border p-5 text-sm text-muted-foreground">No mailboxes connected. Connect a mailbox to start receiving support tickets.</p>}
+      <ResponsiveDialog title="Mailbox settings" description={connection?.mailboxAddress}
+        open={selected?.action === "settings"} onOpenChange={(open) => { if (!open) setSelected(null); }}>
+        {connection ? <div className="space-y-3 text-sm">
+          <p className="break-words text-muted-foreground">{connection.authMode === "application" ? "App access" : "Signed in as " + (connection.delegatedVia ?? connection.mailboxAddress)}</p>
+          {connection.provider === "microsoft" ? <label className="grid gap-1">
+            Replies
+            <select className="min-h-11 rounded-md border bg-background px-2" value={connection.sendMode} disabled={pending !== null}
+              onChange={(event) => changeSendMode(connection.id, event.target.value as MailboxRow["sendMode"])}>
+              <option value="send">Send</option><option value="draft">Save draft in Outlook</option>
+            </select>
+          </label> : <p>Replies are sent directly.</p>}
+          {connection.lastError ? <p className="break-words text-destructive">{connection.lastError}</p> : null}
+        </div> : null}
+        {errorMessage}
+      </ResponsiveDialog>
+      <ResponsiveDialog title="Disconnect mailbox?" description={connection?.mailboxAddress} open={selected?.action === "disconnect"}
+        onOpenChange={(open) => { if (!open && !pending) setSelected(null); }}>
+        <p className="text-sm text-muted-foreground">New messages from this mailbox will no longer appear in the ticket queue.</p>
+        <Button variant="destructive" disabled={!!pending || !connection} onClick={() => connection && disconnect(connection.id)}>Disconnect mailbox</Button>
+        {errorMessage}
+      </ResponsiveDialog>
+      <ResponsiveDialog title="Connect mailbox" open={panel === "connect"} onOpenChange={(open) => { if (!open) setPanel(null); }}>
+        <label className="grid gap-1 text-sm">Provider
+          <select className="min-h-11 rounded-md border bg-background px-2" value={provider} onChange={(event) => setProvider(event.target.value as MailboxProvider)}>
+            <option value="microsoft">Microsoft 365</option><option value="google">Google Workspace</option>
+          </select>
+        </label>
+              {provider === "microsoft" ? (
+        <>
+          <section className="space-y-3 border-t pt-4">
+            <h2 className="font-medium">Sign in with Microsoft</h2>
+            <p className="text-sm text-muted-foreground">
+              Reads your mailbox and shared mailboxes you can open in Outlook. If your sign-in expires, sign in again here.
+            </p>
+            {configured.microsoft ? (
+              <a className={buttonVariants()} href={microsoftSignIn}>Sign in with Microsoft</a>
+            ) : <p className="text-sm text-muted-foreground">Save Microsoft credentials to enable sign-in.</p>}
+            <form className="space-y-2" onSubmit={(event) => addMailbox(event, "delegated")}>
+              <Label htmlFor="shared-mailbox-address">Shared mailbox email address</Label>
+              <Input id="shared-mailbox-address" name="mailboxAddress" type="email" required maxLength={254} />
+              <Button type="submit" variant="outline" disabled={!hasMicrosoftSignIn || pending !== null}>
+                {pending === "delegated" ? <Spinner /> : null} Add shared mailbox
+              </Button>
+              {!hasMicrosoftSignIn ? <p className="text-xs text-muted-foreground">Sign in with Microsoft before adding a shared mailbox.</p> : null}
+            </form>
+          </section>
+          <section className="space-y-3 border-t pt-4">
+            <h2 className="font-medium">App access (admin consent)</h2>
+            <p className="text-sm text-muted-foreground">
+              Requires admin consent for Microsoft Graph Application permissions <code>Mail.Read</code> and <code>Mail.Send</code>,
+              plus a Tenant ID. Works in the background with no sign-in.
+            </p>
+            <form className="space-y-2" onSubmit={(event) => addMailbox(event, "application")}>
+              <Label htmlFor="mailbox-address">Mailbox email address</Label>
+              <Input id="mailbox-address" name="mailboxAddress" type="email" required maxLength={254} />
+              <Button type="submit" variant="outline" disabled={!configured.microsoftApplication || pending !== null}>
+                {pending === "application" ? <Spinner /> : null} Add app access mailbox
+              </Button>
+              {!configured.microsoftApplication ? <p className="text-xs text-muted-foreground">Save Microsoft credentials with a tenant ID first.</p> : null}
+            </form>
+          </section>
+        </>
+      ) : configured.google ? (
+        <div>
+          {/* eslint-disable-next-line @next/next/no-html-link-for-pages -- OAuth needs a full navigation to the provider. */}
+          <a className={buttonVariants()} href="/api/integrations/mailbox/connect?provider=google">Connect Google Workspace mailbox</a>
+        </div>
       ) : null}
 
-      {error ? <p role="alert" className="break-words text-sm text-destructive">{error}</p> : null}
-
-      <div className="flex gap-2">
+        {!configured[provider] ? <Button variant="outline" onClick={() => { setClientId(""); setClientSecret(""); setPanel("credentials"); }}>Configure credentials</Button> : null}
+        {errorMessage}
+      </ResponsiveDialog>
+      <ResponsiveDialog title="Mailbox credentials" open={panel === "credentials"} onOpenChange={(open) => { if (!open) setPanel(null); }}>
+              <div className="flex flex-wrap gap-2">
         {(Object.keys(PROVIDER_LABELS) as MailboxProvider[]).map((option) => (
           <Button
             key={option}
@@ -203,7 +268,7 @@ export function IntegrationsForm({
         ))}
       </div>
 
-      <div className="rounded-lg border bg-muted/30 p-4 text-sm">
+      <div className="rounded-md border bg-muted/30 p-3 text-sm">
         {provider === "microsoft" ? (
           <>
             <p className="font-medium">Microsoft Entra app registration</p>
@@ -258,47 +323,9 @@ export function IntegrationsForm({
         </div>
       </form>
 
-      {provider === "microsoft" ? (
-        <>
-          <section className="space-y-3 border-t pt-4">
-            <h2 className="font-medium">Sign in with Microsoft</h2>
-            <p className="text-sm text-muted-foreground">
-              Reads your mailbox and shared mailboxes you can open in Outlook. If your sign-in expires, sign in again here.
-            </p>
-            {configured.microsoft ? (
-              <a className={buttonVariants()} href={microsoftSignIn}>Sign in with Microsoft</a>
-            ) : <p className="text-sm text-muted-foreground">Save Microsoft credentials to enable sign-in.</p>}
-            <form className="space-y-2" onSubmit={(event) => addMailbox(event, "delegated")}>
-              <Label htmlFor="shared-mailbox-address">Shared mailbox email address</Label>
-              <Input id="shared-mailbox-address" name="mailboxAddress" type="email" required maxLength={254} />
-              <Button type="submit" variant="outline" disabled={!hasMicrosoftSignIn || pending !== null}>
-                {pending === "delegated" ? <Spinner /> : null} Add shared mailbox
-              </Button>
-              {!hasMicrosoftSignIn ? <p className="text-xs text-muted-foreground">Sign in with Microsoft before adding a shared mailbox.</p> : null}
-            </form>
-          </section>
-          <section className="space-y-3 border-t pt-4">
-            <h2 className="font-medium">App access (admin consent)</h2>
-            <p className="text-sm text-muted-foreground">
-              Requires admin consent for Microsoft Graph Application permissions <code>Mail.Read</code> and <code>Mail.Send</code>,
-              plus a Tenant ID. Works in the background with no sign-in.
-            </p>
-            <form className="space-y-2" onSubmit={(event) => addMailbox(event, "application")}>
-              <Label htmlFor="mailbox-address">Mailbox email address</Label>
-              <Input id="mailbox-address" name="mailboxAddress" type="email" required maxLength={254} />
-              <Button type="submit" variant="outline" disabled={!configured.microsoftApplication || pending !== null}>
-                {pending === "application" ? <Spinner /> : null} Add app access mailbox
-              </Button>
-              {!configured.microsoftApplication ? <p className="text-xs text-muted-foreground">Save Microsoft credentials with a tenant ID first.</p> : null}
-            </form>
-          </section>
-        </>
-      ) : configured.google ? (
-        <div>
-          {/* eslint-disable-next-line @next/next/no-html-link-for-pages -- OAuth needs a full navigation to the provider. */}
-          <a className={buttonVariants()} href="/api/integrations/mailbox/connect?provider=google">Connect Google Workspace mailbox</a>
-        </div>
-      ) : null}
+
+        {errorMessage}
+      </ResponsiveDialog>
     </div>
   );
 }

@@ -26,10 +26,12 @@ export function AccountDropdown({
   name,
   email,
   initials,
+  compact = false,
 }: {
   name: string;
   email: string;
   initials: string;
+  compact?: boolean;
 }) {
   const router = useRouter();
   const { isMobile } = useSidebar();
@@ -55,18 +57,18 @@ export function AccountDropdown({
               <SidebarMenuButton
                 size="lg"
                 aria-label="Open account menu"
-                className="data-[state=open]:bg-sidebar-accent data-[state=open]:text-sidebar-accent-foreground"
+                className={compact ? "size-11 justify-center p-0" : "data-[state=open]:bg-sidebar-accent data-[state=open]:text-sidebar-accent-foreground"}
               />
             }
           >
             <Avatar className="size-8 rounded-lg">
               <AvatarFallback className="rounded-lg">{initials || "U"}</AvatarFallback>
             </Avatar>
-            <div className="grid flex-1 text-left text-sm leading-tight group-data-[collapsible=icon]:hidden">
+            {!compact && <div className="grid flex-1 text-left text-sm leading-tight group-data-[collapsible=icon]:hidden">
               <span className="truncate font-medium">{name}</span>
               <span className="truncate text-xs text-muted-foreground">{email}</span>
-            </div>
-            <ChevronsUpDown className="ml-auto size-4 group-data-[collapsible=icon]:hidden" />
+            </div>}
+            {!compact && <ChevronsUpDown className="ml-auto size-4 group-data-[collapsible=icon]:hidden" />}
           </DropdownMenuTrigger>
           <DropdownMenuContent
             side={isMobile ? "bottom" : "right"}
@@ -75,7 +77,7 @@ export function AccountDropdown({
             className="min-w-48"
           >
             <DropdownMenuGroup>
-              <DropdownMenuLabel className="p-0 font-normal normal-case tracking-normal">
+              <DropdownMenuLabel className="p-0 font-normal">
                 <div className="flex items-center gap-2 px-1 py-1.5 text-left text-sm">
                   <Avatar className="size-8 rounded-lg">
                     <AvatarFallback className="rounded-lg">{initials || "U"}</AvatarFallback>

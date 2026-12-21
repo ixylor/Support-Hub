@@ -71,10 +71,11 @@ export async function getActiveAgentPrompt(
 
 export async function listAgentPromptVersions(
   key: AgentKey
-): Promise<{ version: number; createdAt: Date; updatedByUserId: string | null }[]> {
+): Promise<{ version: number; content: string; createdAt: Date; updatedByUserId: string | null }[]> {
   return db
     .select({
       version: agentPromptVersions.version,
+      content: agentPromptVersions.content,
       createdAt: agentPromptVersions.createdAt,
       updatedByUserId: agentPromptVersions.updatedByUserId,
     })

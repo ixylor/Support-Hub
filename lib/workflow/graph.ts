@@ -1,9 +1,10 @@
 import { END, START, StateGraph } from "@langchain/langgraph";
-import { and, eq, sql } from "drizzle-orm";
-import { db } from "@/lib/db/client";
+import { eq, sql } from "drizzle-orm";
+import { db, lockDb } from "@/lib/db/client";
 import { tickets } from "@/lib/db/schema";
 import type { ChatClient } from "@/lib/ai/chat";
 import type { MailTransport } from "@/lib/mail/transport";
+import { lockReplyDelivery } from "@/lib/tickets/locks";
 import { drafterNode, infoRequesterNode, routeNode, triageNode } from "./nodes/agents";
 import { loadContextNode, retrieveKbNode } from "./nodes/context";
 import { awaitApproval, beginApproval } from "./nodes/gate";
@@ -159,11 +160,11 @@ export function buildWorkflowGraph(deps: WorkflowDeps) {
       }
 
       try {
-        const { delivery } = await sendNode(state, verdict, deps.transport);
+        const { delivery } = await lockDb.transaction(async (tx) => {
+          await lockReplyDelivery(tx, state.ticketId);
+          return sendNode(state, verdict, deps.transport);
+        });
         if (delivery === "drafted") {
-          await db.update(tickets).set({ status: "approved" }).where(and(
-            eq(tickets.id, state.ticketId), eq(tickets.status, "pending_review"),
-          ));
           return { ...patch, endReason: "draft saved in Outlook", outbound: null, feedback: null };
         }
         if (!delivery) throw new SendFailedError(state.ticketId, "The mailbox did not confirm the previous delivery attempt.");
@@ -177,7 +178,6 @@ export function buildWorkflowGraph(deps: WorkflowDeps) {
       }
 
       if (state.outbound?.kind === "question") {
-        await setTicketStatus(state.ticketId, "waiting_on_customer");
         return { ...patch, endReason: "waiting on the customer" };
       }
       return patch;

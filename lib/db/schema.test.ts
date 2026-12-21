@@ -188,7 +188,7 @@ describe("kb_entries and kb_chunks", () => {
 });
 
 describe("agents schema", () => {
-  it("seeds exactly the four fixed agent roles", async () => {
+  it("seeds exactly the five fixed agent roles", async () => {
     const rows = await db.select({ key: agents.key }).from(agents).orderBy(agents.key);
 
     expect(rows.map((row) => row.key)).toEqual([
@@ -196,6 +196,7 @@ describe("agents schema", () => {
       "info_requester",
       "router",
       "triage",
+      "manual_writer",
     ]);
   });
 

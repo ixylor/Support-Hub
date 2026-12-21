@@ -204,6 +204,16 @@ export async function ingestMessage(
     const ticket = await lockTicket(tx, ticketId);
     if (!ticket) return null;
 
+    // The inbox checkpoint can replay its boundary timestamp during the
+    // switch to immutable IDs. Keep the already stored ID for that email.
+    if (currentConnection?.provider === "microsoft" && message.messageIdHeader) {
+      const [duplicate] = await tx.select({ id: ticketMessages.id }).from(ticketMessages).where(and(
+        eq(ticketMessages.ticketId, ticketId), eq(ticketMessages.direction, "inbound"),
+        eq(ticketMessages.messageIdHeader, message.messageIdHeader), eq(ticketMessages.sentAt, message.sentAt),
+      )).limit(1);
+      if (duplicate) return null;
+    }
+
     const [insertedMessage] = await tx
       .insert(ticketMessages)
       .values({

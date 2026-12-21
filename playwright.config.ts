@@ -42,6 +42,7 @@ const testServerUrl = `http://localhost:${testServerPort}`;
 
 export default defineConfig({
   testDir: "./e2e",
+  outputDir: "./test-results/playwright",
   // Seeds the accounts every spec signs in with, once, before any worker
   // starts — see e2e/global-setup.ts for why per-spec sign-up alone races
   // against a freshly truncated database.
@@ -49,7 +50,7 @@ export default defineConfig({
   webServer: [
     {
       name: "Next server",
-      command: `pnpm dev -p ${testServerPort}`,
+      command: `node node_modules/next/dist/bin/next dev -p ${testServerPort}`,
       url: testServerUrl,
       reuseExistingServer: false,
       // Explicit here (rather than relying solely on the process.env mutation
