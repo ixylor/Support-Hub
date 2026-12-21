@@ -106,6 +106,19 @@ describe("Outlook Sent Items polling", () => {
     expect(await messages()).toMatchObject([{ id: draft.id, providerMessageId: "new-id", delivery: "sent" }]);
   });
 
+  it("matches a web ticket's immutable draft even when its provider conversation is shared", async () => {
+    await db.update(tickets).set({ source: "web", providerThreadId: "web-placeholder" }).where(eq(tickets.id, thread.id));
+    const [other] = await db.insert(tickets).values({
+      mailboxConnectionId: support.id, providerThreadId: "shared-conversation",
+      requesterEmail: "someone@example.test", subject: "Other issue",
+    }).returning();
+    const draft = await addDraft("web-draft");
+    mockGraph([sent(draft.providerMessageId, other.providerThreadId)]);
+    expect((await pollMailboxOnce(support)).error).toBeNull();
+    expect(await messages()).toMatchObject([{ id: draft.id, delivery: "sent", sentVia: "outlook" }]);
+    expect(await db.select().from(ticketMessages).where(eq(ticketMessages.ticketId, other.id))).toEqual([]);
+  });
+
   it("finds a sent draft on the same mailbox after reconnecting", async () => {
     const draft = await addDraft("reconnected-draft");
     await db.update(mailboxConnections).set({ status: "disconnected" }).where(eq(mailboxConnections.id, support.id));

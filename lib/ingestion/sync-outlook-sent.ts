@@ -32,19 +32,23 @@ async function recordSentMessage(connection: MailboxConnection, message: GraphSe
   const sentAt = new Date(message.sentDateTime);
   const messageIdHeader = message.internetMessageId ?? null;
   await lockDb.transaction(async (tx) => {
+    const exactMessage = sql<boolean>`exists (select 1 from ${ticketMessages}
+      where ${ticketMessages.ticketId} = ${tickets.id}
+        and ${ticketMessages.direction} = 'outbound' and ${ticketMessages.providerMessageId} = ${message.id})`;
     const [thread] = await tx.select({ id: tickets.id, mailboxConnectionId: tickets.mailboxConnectionId })
       .from(tickets)
       .innerJoin(mailboxConnections, eq(mailboxConnections.id, tickets.mailboxConnectionId))
-      .where(and(sameMicrosoftMailbox(connection), eq(tickets.providerThreadId, message.conversationId)))
-      .orderBy(desc(sql`${tickets.mailboxConnectionId} = ${connection.id}`), desc(tickets.createdAt))
+      .where(and(sameMicrosoftMailbox(connection), or(exactMessage, eq(tickets.providerThreadId, message.conversationId))))
+      .orderBy(desc(exactMessage), desc(sql`${tickets.mailboxConnectionId} = ${connection.id}`), desc(tickets.createdAt))
       .limit(1);
     if (!thread) return;
 
     await lockReplyDelivery(tx, thread.id);
     const ticket = await lockTicket(tx, thread.id);
-    if (!ticket || ticket.mailboxConnectionId !== thread.mailboxConnectionId || ticket.providerThreadId !== message.conversationId) return;
+    if (!ticket || ticket.mailboxConnectionId !== thread.mailboxConnectionId) return;
 
     const [existing] = await tx.select().from(ticketMessages).where(eq(ticketMessages.providerMessageId, message.id));
+    if (!existing && ticket.providerThreadId !== message.conversationId) return;
     if (existing && (existing.ticketId !== ticket.id || existing.direction !== "outbound" ||
         (existing.delivery !== "drafted" && existing.delivery !== "discarded"))) return;
 

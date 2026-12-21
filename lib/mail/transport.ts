@@ -2,6 +2,7 @@ export interface OutboundMessage {
   to: string;
   subject: string;
   bodyText: string;
+  initialWebReply?: boolean;
   // Provider-native conversation id when the mailbox supports it (Gmail).
   threadId?: string | null;
   // Provider-native message id to reply to (Microsoft Graph).
@@ -17,6 +18,7 @@ export interface SentMessage {
   messageIdHeader: string | null;
   // Provider id used for local message deduplication and audit records.
   providerMessageId: string;
+  providerThreadId?: string;
 }
 
 export interface MailTransport {

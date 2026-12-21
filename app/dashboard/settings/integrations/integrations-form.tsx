@@ -51,12 +51,14 @@ export function IntegrationsForm({
   configuredProviders,
   credentialHints,
   origin,
+  webFormMailboxId,
 }: {
   connections: MailboxRow[];
   callbackError?: string | null;
   configuredProviders: ConfiguredMailboxProviders;
   credentialHints: MailboxCredentialHints;
   origin: string;
+  webFormMailboxId: string | null;
 }) {
   const router = useRouter();
   const [panel, setPanel] = useState<"connect" | "credentials" | null>(null);
@@ -70,6 +72,9 @@ export function IntegrationsForm({
   const [pending, setPending] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [webFormError, setWebFormError] = useState("");
+  const [savingWebForm, setSavingWebForm] = useState(false);
+  const [webFormSaved, setWebFormSaved] = useState(false);
   const redirectUri = `${origin}/api/integrations/mailbox/callback`;
   const hasMicrosoftSignIn = connections.some((connection) =>
     connection.provider === "microsoft" && connection.authMode === "delegated" &&
@@ -136,8 +141,26 @@ export function IntegrationsForm({
     });
   }
 
+  async function saveWebFormMailbox(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const mailboxId = new FormData(event.currentTarget).get("webFormMailbox") || null;
+    setSavingWebForm(true);
+    setWebFormSaved(false);
+    setWebFormError("");
+    try {
+      await submit("/api/settings/integrations/web-form", { mailboxId }, "PATCH");
+      setWebFormSaved(true);
+      refreshMailboxList();
+    } catch (error) {
+      setWebFormError(error instanceof Error ? error.message : "Could not save the mailbox.");
+    } finally {
+      setSavingWebForm(false);
+    }
+  }
 
   const connection = connections.find(({ id }) => id === selected?.id);
+  const activeMailboxes = connections.filter(({ status }) => status === "active");
+  const preferredWebMailbox = activeMailboxes.find(({ id }) => id === webFormMailboxId);
   const errorMessage = error ? <p role="alert" className="break-words text-sm text-destructive">{error}</p> : null;
 
   return (
@@ -151,6 +174,21 @@ export function IntegrationsForm({
         </div>
       } />
       {callbackError ? <p role="alert" className="break-words text-sm text-destructive">{callbackError}</p> : null}
+      <form className="space-y-2 rounded-md border p-4" onSubmit={saveWebFormMailbox}>
+        <Label htmlFor="web-form-mailbox">Web form requests use mailbox</Label>
+        <div className="flex flex-wrap items-center gap-2">
+          <select id="web-form-mailbox" name="webFormMailbox" key={preferredWebMailbox?.id ?? "automatic"}
+            className="min-h-11 min-w-0 max-w-full rounded-md border bg-background px-2 text-sm"
+            defaultValue={preferredWebMailbox?.id ?? ""} disabled={savingWebForm}
+            onChange={() => { setWebFormSaved(false); setWebFormError(""); }}>
+            <option value="">Automatic</option>
+            {activeMailboxes.map((mailbox) => <option key={mailbox.id} value={mailbox.id}>{mailbox.mailboxAddress}</option>)}
+          </select>
+          <Button type="submit" variant="outline" disabled={savingWebForm || (!activeMailboxes.length && !webFormMailboxId)}>Save</Button>
+        </div>
+        {webFormSaved && <p role="status" className="text-sm">Web form mailbox saved.</p>}
+        {webFormError && <p role="alert" className="text-sm text-destructive">{webFormError}</p>}
+      </form>
       {connections.length ? <ResponsiveList actions columns={[{ name: "Mailbox", width: "29%" }, { name: "Provider", width: "19%" },
         { name: "Status", width: "14%" }, { name: "Replies", width: "15%" }, { name: "Last checked" }]}
         rows={connections.map((mailbox) => {

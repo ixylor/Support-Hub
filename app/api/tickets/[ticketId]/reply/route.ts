@@ -4,6 +4,7 @@ import { auth } from "@/lib/auth/server";
 import { db, lockDb } from "@/lib/db/client";
 import { mailboxConnections, ticketMessages, ticketSendAttempts, tickets, workflowRuns } from "@/lib/db/schema";
 import { getMailTransport } from "@/lib/mail/transports";
+import { bindWebReplyThread, webReplySubject } from "@/lib/mail/web-reply";
 import { normalizeEmailBody } from "@/lib/mail/format";
 import { runAgent } from "@/lib/workflow/run-agent";
 import { azureChatClient } from "@/lib/ai/chat";
@@ -121,7 +122,7 @@ export async function POST(
 
       const blocked = await getReplyBlockReason(ticketId, tx);
       if (blocked) return NextResponse.json({ error: blocked }, { status: 409 });
-      const [mailbox] = await tx.select({ address: mailboxConnections.mailboxAddress }).from(mailboxConnections)
+      const [mailbox] = await tx.select({ address: mailboxConnections.mailboxAddress, provider: mailboxConnections.provider }).from(mailboxConnections)
         .where(eq(mailboxConnections.id, current.mailboxConnectionId));
       const transport = mailbox && await getMailTransport(current.mailboxConnectionId).catch(() => null);
       if (!transport) {
@@ -131,12 +132,21 @@ export async function POST(
       const thread = await tx.select({
         id: ticketMessages.id,
         direction: ticketMessages.direction,
+        delivery: ticketMessages.delivery,
         providerMessageId: ticketMessages.providerMessageId,
         messageIdHeader: ticketMessages.messageIdHeader,
       }).from(ticketMessages)
-        .where(and(eq(ticketMessages.ticketId, ticketId), sql`(${ticketMessages.delivery} IS NULL OR ${ticketMessages.delivery} = 'sent')`))
+        .where(and(eq(ticketMessages.ticketId, ticketId), sql`${ticketMessages.delivery} IS DISTINCT FROM 'discarded'`))
         .orderBy(asc(ticketMessages.sentAt), asc(ticketMessages.id));
       const inbound = thread.findLast((message) => message.direction === "inbound");
+      const web = current.source === "web";
+      const syntheticInbound = web && inbound?.providerMessageId.startsWith("web-");
+      const latestOutbound = thread.findLast((message) => message.direction === "outbound");
+      if (syntheticInbound && latestOutbound && (latestOutbound.delivery === "drafted" || mailbox.provider === "microsoft")) {
+        return NextResponse.json({ error: latestOutbound.delivery === "drafted"
+          ? "Send or discard the existing draft in Outlook first."
+          : "Wait for the customer to reply by email before sending another response." }, { status: 409 });
+      }
 
       const superseded = await supersedePendingApprovals(ticketId, "answered manually", tx);
       if (inbound) {
@@ -148,24 +158,26 @@ export async function POST(
       }
       const [attempt] = await tx.insert(ticketSendAttempts).values({ ticketId, idempotencyKey: requestKey })
         .returning({ id: ticketSendAttempts.id });
-      return { attempt, current, transport, mailbox, thread, inbound, superseded };
+      return { attempt, current, transport, mailbox, thread, inbound, superseded, web, syntheticInbound, latestOutbound };
     });
     if (claim instanceof NextResponse) return claim;
 
-    const { attempt, current, transport, mailbox, thread, inbound, superseded } = claim;
-    const inReplyTo = inbound?.messageIdHeader ?? null;
+    const { attempt, current, transport, mailbox, thread, inbound, superseded, web, syntheticInbound, latestOutbound } = claim;
+    const inReplyTo = (syntheticInbound ? latestOutbound : inbound)?.messageIdHeader ?? null;
     try {
       const sent = await transport.send({
         to: current.requesterEmail,
-        subject: replySubject(current.subject),
+        subject: web ? webReplySubject(ticketId, current.subject) : replySubject(current.subject),
         bodyText: body,
+        ...(syntheticInbound && !latestOutbound ? { initialWebReply: true } : {}),
         threadId: current.providerThreadId,
         replyToProviderMessageId: inbound?.providerMessageId ?? null,
         inReplyTo,
-        references: thread.flatMap((message) => message.messageIdHeader ? [message.messageIdHeader] : []),
+        references: thread.flatMap((message) => message.delivery !== "drafted" && message.messageIdHeader ? [message.messageIdHeader] : []),
       });
 
       const result = await db.transaction(async (tx) => {
+        await bindWebReplyThread(tx, ticketId, sent.providerThreadId, sent.messageIdHeader);
         const [message] = await tx.insert(ticketMessages).values({
           ticketId,
           direction: "outbound",

@@ -5,6 +5,26 @@ import { createGoogleWorkspaceTransport } from "./google-workspace";
 vi.mock("@/lib/mailbox/access-token", () => ({ getAccessToken: vi.fn(async () => "test-token") }));
 afterEach(() => vi.unstubAllGlobals());
 
+it("creates a new Gmail conversation for a web request", async () => {
+  const fetchMock = vi.fn()
+    .mockResolvedValueOnce(Response.json({ id: "sent", threadId: "gmail-thread" }))
+    .mockResolvedValueOnce(Response.json({ payload: { headers: [{ name: "Message-ID", value: "<sent@example.test>" }] } }));
+  vi.stubGlobal("fetch", fetchMock);
+  const mailbox: MailboxConnection = {
+    id: "gmail", provider: "google", mailboxAddress: "support@example.test", authMode: "delegated",
+    sendMode: "send", delegatedVia: null, encryptedRefreshToken: "unused", connectedByUserId: "admin",
+    status: "active", syncCursor: null, sentSyncCursor: null, lastPolledAt: null, lastError: null,
+    createdAt: new Date(), updatedAt: new Date(),
+  };
+  await expect(createGoogleWorkspaceTransport(mailbox).send({
+    to: "customer@example.test", subject: "Re: Help [#1234ABCD]", bodyText: "Here is the fix.",
+    initialWebReply: true, threadId: "web-thread", inReplyTo: null, references: [],
+  })).resolves.toEqual({
+    providerMessageId: "sent", providerThreadId: "gmail-thread", messageIdHeader: "<sent@example.test>", delivery: "sent",
+  });
+  expect(JSON.parse(fetchMock.mock.calls[0][1].body)).not.toHaveProperty("threadId");
+});
+
 it("sends plain text and HTML alternatives while preserving Gmail threading", async () => {
   const fetchMock = vi.fn()
     .mockResolvedValueOnce(Response.json({ id: "sent" }))

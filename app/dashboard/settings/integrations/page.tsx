@@ -4,6 +4,7 @@ import { auth } from "@/lib/auth/server";
 import { listMailboxConnections } from "@/lib/mailbox/connection";
 import { getConfiguredMailboxProviders, getMailboxCredentialHints } from "@/lib/mailbox/oauth-credentials";
 import { microsoftSignInError } from "@/lib/mailbox/microsoft-delegated";
+import { getWebFormMailboxSetting } from "@/lib/public-requests/mailbox";
 import { IntegrationsForm } from "./integrations-form";
 
 export default async function IntegrationsSettingsPage({
@@ -23,10 +24,11 @@ export default async function IntegrationsSettingsPage({
   const forwardedHost = requestHeaders.get("x-forwarded-host")?.split(",", 1)[0]?.trim();
   const origin = `${forwardedProto || (requestHeaders.get("host")?.startsWith("localhost") ? "http" : "https")}://${forwardedHost || requestHeaders.get("host")}`;
 
-  const [connections, configuredProviders, credentialHints] = await Promise.all([
+  const [connections, configuredProviders, credentialHints, webFormMailboxId] = await Promise.all([
     listMailboxConnections(),
     getConfiguredMailboxProviders(),
     getMailboxCredentialHints(),
+    getWebFormMailboxSetting(),
   ]);
   const mailboxRows = connections.map(({ id, provider, mailboxAddress, status, lastPolledAt, lastError, authMode, delegatedVia, sendMode }) =>
     ({ id, provider, mailboxAddress, status, lastPolledAt, lastError, authMode, delegatedVia, sendMode })
@@ -41,6 +43,7 @@ export default async function IntegrationsSettingsPage({
     : null;
 
   return (
-    <IntegrationsForm callbackError={callbackError} connections={mailboxRows} configuredProviders={configuredProviders} credentialHints={credentialHints} origin={origin} />
+    <IntegrationsForm callbackError={callbackError} connections={mailboxRows} configuredProviders={configuredProviders}
+      credentialHints={credentialHints} origin={origin} webFormMailboxId={webFormMailboxId} />
   );
 }

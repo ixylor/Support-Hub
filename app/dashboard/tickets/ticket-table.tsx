@@ -144,7 +144,7 @@ export function TicketTable({ rows, viewer }: { rows: TicketListItem[]; viewer: 
               <td className="px-2"><TicketStatusLabel status={ticket.status} /></td>
               <td className="px-2"><TicketPriorityLabel priority={ticket.priority} /></td>
               <td className="truncate px-2 text-muted-foreground max-lg:hidden" title={ticket.category ? CATEGORY_LABELS[ticket.category] : undefined}>{ticket.category && CATEGORY_LABELS[ticket.category]}</td>
-              <td className="px-2"><MailboxBadge mailbox={ticket.mailbox} className="max-w-full text-[13px]" /></td>
+              <td className="px-2"><MailboxBadge mailbox={ticket.mailbox} className="max-w-full text-[13px]" web={ticket.source === "web"} /></td>
               <td className="truncate px-2 text-muted-foreground max-lg:hidden" title={ticket.assignee?.name}>{ticket.assignee?.name ?? "Unassigned"}</td>
               <td className="px-2 text-[13px] text-muted-foreground tabular-nums"><LocalTime at={ticket.lastMessageAt} relative compact /></td>
             </tr>

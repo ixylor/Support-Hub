@@ -27,6 +27,7 @@ export const mailboxStatusEnum = pgEnum("mailbox_status", [
   "disconnected",
   "error",
 ]);
+export const ticketSourceEnum = pgEnum("ticket_source", ["email", "web"]);
 
 export const mailboxConnections = pgTable(
   "mailbox_connections",
@@ -64,6 +65,22 @@ export const mailboxConnections = pgTable(
       .where(sql`${table.status} = 'active'`),
   ]
 );
+
+export const supportSettings = pgTable("support_settings", {
+  id: integer("id").primaryKey().default(1),
+  webFormMailboxConnectionId: uuid("web_form_mailbox_connection_id")
+    .references(() => mailboxConnections.id, { onDelete: "set null" }),
+}, (table) => [check("support_settings_singleton", sql`${table.id} = 1`)]);
+
+export const webSubmissions = pgTable("web_submissions", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  ipHash: text("ip_hash").notNull(),
+  email: text("email").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  index("web_submissions_ip_hash_created_at_idx").on(table.ipHash, table.createdAt),
+  index("web_submissions_email_created_at_idx").on(table.email, table.createdAt),
+]);
 
 // Gmail's date-based polling can return a message more than once. Keep a
 // durable marker for intentionally deleted conversations so removing their
@@ -112,6 +129,7 @@ export const tickets = pgTable(
     id: uuid("id").primaryKey().defaultRandom(),
     subject: text("subject").notNull(),
     requesterEmail: text("requester_email").notNull(),
+    source: ticketSourceEnum("source").notNull().default("email"),
     status: ticketStatusEnum("status").notNull().default("new"),
     category: ticketCategoryEnum("category"),
     priority: ticketPriorityEnum("priority"),
@@ -175,6 +193,7 @@ export const ticketMessages = pgTable("ticket_messages", {
   delivery: messageDeliveryEnum("delivery"),
   sentVia: messageSentViaEnum("sent_via"),
   senderEmail: text("sender_email").notNull(),
+  senderName: text("sender_name"),
   body: text("body").notNull(),
   draftBody: text("draft_body"),
   bodyHtml: text("body_html"),

@@ -8,7 +8,37 @@ import type { MailTransport } from "../transport";
 export function createMicrosoftGraphTransport(connection: MailboxConnection): MailTransport {
   return {
     async send(message) {
-      if (!message.replyToProviderMessageId) {
+      if (message.initialWebReply) {
+        const token = await getAccessToken(connection);
+        const response = await graphRequest(graphMailboxUrl(connection.mailboxAddress, "/messages"), token, "create message", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Prefer: IMMUTABLE_ID_PREFER },
+          body: JSON.stringify({
+            subject: message.subject,
+            toRecipients: [{ emailAddress: { address: message.to } }],
+            body: { contentType: "HTML", content: textToEmailHtml(message.bodyText) },
+          }),
+        });
+        const draft = await response.json() as { id?: string; conversationId?: string; internetMessageId?: string };
+        if (!draft.id || !draft.conversationId) {
+          throw new Error("Microsoft Graph returned a draft without its message or conversation id.");
+        }
+        const delivery = connection.sendMode === "draft" ? "drafted" : "sent";
+        if (delivery === "sent") {
+          const path = "/messages/" + encodeURIComponent(draft.id) + "/send";
+          await graphRequest(graphMailboxUrl(connection.mailboxAddress, path), token, "send message", {
+            method: "POST", headers: { Prefer: IMMUTABLE_ID_PREFER },
+          });
+        }
+        return {
+          providerMessageId: draft.id,
+          providerThreadId: draft.conversationId,
+          messageIdHeader: draft.internetMessageId || null,
+          delivery,
+        };
+      }
+
+      if (!message.replyToProviderMessageId || message.replyToProviderMessageId.startsWith("web-")) {
         throw new Error("Cannot send a Microsoft 365 reply without its original message id.");
       }
 

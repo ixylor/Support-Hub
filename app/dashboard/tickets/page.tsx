@@ -37,7 +37,7 @@ export default async function TicketsPage({ searchParams }: {
     { key: "category", label: "Category", options: Object.entries(CATEGORY_LABELS) },
     { key: "priority", label: "Priority", options: Object.entries(PRIORITY_LABELS) },
     { key: "mailbox", label: "Mailbox", options: mailboxes },
-    { key: "source", label: "Source", options: [["microsoft", "Outlook"], ["google", "Google Workspace"]] },
+    { key: "source", label: "Source", options: [["email", "Email"], ["web", "Web form"], ["microsoft", "Outlook"], ["google", "Google Workspace"]] },
   ];
   if (isAdmin) fields.push(
     { key: "assignee", label: "Assignment", options: [["mine", "Mine"], ["unassigned", "Unassigned"]] },
@@ -54,7 +54,7 @@ export default async function TicketsPage({ searchParams }: {
     (!filters.category || ticket.category === filters.category) &&
     (!filters.priority || ticket.priority === filters.priority) &&
     (!filters.mailbox || ticket.mailbox.id === filters.mailbox) &&
-    (!filters.source || ticket.source === filters.source) &&
+    (!filters.source || ticket.source === filters.source || (ticket.source === "email" && ticket.mailboxProvider === filters.source)) &&
     (!filters.assignee || (filters.assignee === "mine" ? ticket.assignee?.id === viewer.id : !ticket.assignee))
   ));
   const queues = QUEUES.map(({ value, label, statuses }) => ({
@@ -91,7 +91,7 @@ export default async function TicketsPage({ searchParams }: {
                   <span className="col-span-2 flex min-w-0 items-center gap-2 text-[13px]">
                     <TicketStatusLabel status={ticket.status} />
                     <TicketPriorityLabel priority={ticket.priority} />
-                    <MailboxBadge mailbox={ticket.mailbox} className="min-w-0" compact />
+                    <MailboxBadge mailbox={ticket.mailbox} className="min-w-0" compact web={ticket.source === "web"} />
                   </span>
                 </Link>
               </li>

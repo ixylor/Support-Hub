@@ -1,12 +1,18 @@
 import { randomUUID } from "node:crypto";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { and, eq } from "drizzle-orm";
 import { db } from "@/lib/db/client";
-import { ticketMessages, ticketSendAttempts } from "@/lib/db/schema";
+import { ticketMessages, ticketSendAttempts, tickets } from "@/lib/db/schema";
+import { ingestMessage } from "@/lib/ingestion/ingest-message";
+import { getMailboxConnection } from "@/lib/mailbox/connection";
+import { createMicrosoftGraphTransport } from "@/lib/mail/transports/microsoft-graph";
 import { addInboundMessage, createTestTicket } from "@/lib/test-helpers/tickets";
 import type { MailTransport } from "@/lib/mail/transport";
 import type { WorkflowState } from "../state";
 import { SendFailedError, sendNode } from "./send";
+
+vi.mock("@/lib/mailbox/access-token", () => ({ getAccessToken: vi.fn(async () => "test-token") }));
+vi.mock("@/lib/jobs/boss", () => ({ enqueue: vi.fn() }));
 
 // provider_message_id is unique across the whole table, and this file's
 // tests share one database with no reset between them (see
@@ -33,6 +39,7 @@ function fakeTransport(): MailTransport & { sent: unknown[] } {
 }
 
 describe("send node", () => {
+  afterEach(() => vi.unstubAllGlobals());
   let ticketId: string;
   // ticket_send_attempts.approval_id is unique across the whole table, not
   // scoped to a ticket — a fixed id reused across tests would make every
@@ -81,6 +88,46 @@ describe("send node", () => {
     feedback: null,
     overrideAction: null,
   };
+
+  it("rebinds a web draft, then uses createReply on the customer's email", async () => {
+    const syntheticThread = "web-" + randomUUID();
+    const syntheticMessage = "web-" + randomUUID();
+    const [ticket] = await db.update(tickets).set({ source: "web", providerThreadId: syntheticThread })
+      .where(eq(tickets.id, ticketId)).returning();
+    await db.update(ticketMessages).set({ providerMessageId: syntheticMessage, messageIdHeader: null })
+      .where(eq(ticketMessages.ticketId, ticketId));
+    const connection = await getMailboxConnection(ticket.mailboxConnectionId);
+    const transport = createMicrosoftGraphTransport({ ...connection!, sendMode: "draft" });
+    const conversationId = randomUUID();
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(Response.json({ id: "web-first-draft", conversationId, internetMessageId: "<first@example.test>" }))
+      .mockResolvedValueOnce(Response.json({ id: "web-second-draft" }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const first = state();
+    first.thread[0] = { ...first.thread[0], providerMessageId: syntheticMessage, messageIdHeader: null };
+    await expect(sendNode(first, { ...approve, approvalId }, transport)).resolves.toMatchObject({ delivery: "drafted" });
+    const [rebound] = await db.select().from(tickets).where(eq(tickets.id, ticketId));
+    expect(rebound.providerThreadId).toBe(conversationId);
+    const [outbound] = await db.select().from(ticketMessages).where(eq(ticketMessages.providerMessageId, "web-first-draft"));
+    expect(outbound).toMatchObject({ ticketId, messageIdHeader: "<first@example.test>", delivery: "drafted" });
+
+    const inbound = {
+      providerMessageId: "customer/id", providerThreadId: conversationId,
+      senderEmail: ticket.requesterEmail, subject: ticket.subject, bodyText: "I tried that but it is still failing.",
+      sentAt: new Date(), attachments: [],
+    };
+    expect(await ingestMessage(ticket.mailboxConnectionId, inbound)).toBe(true);
+    const [saved] = await db.select().from(ticketMessages).where(eq(ticketMessages.providerMessageId, inbound.providerMessageId));
+    expect(saved.ticketId).toBe(ticketId);
+    const second = state();
+    second.thread = [first.thread[0], { ...first.thread[0], ...saved, direction: "inbound" }];
+    await expect(sendNode(second, { ...approve, approvalId: randomUUID() }, transport)).resolves.toMatchObject({ delivery: "drafted" });
+    expect(fetchMock.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([
+      "/v1.0/users/support%40example.test/messages",
+      "/v1.0/users/support%40example.test/messages/customer%2Fid/createReply",
+    ]);
+  });
 
   it("sends the draft, threading it onto the last inbound message", async () => {
     const transport = fakeTransport();

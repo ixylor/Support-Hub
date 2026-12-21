@@ -3,6 +3,7 @@ import { db } from "@/lib/db/client";
 import { mailboxConnections, ticketMessages, ticketSendAttempts, tickets } from "@/lib/db/schema";
 import type { MailTransport, SentMessage } from "@/lib/mail/transport";
 import { getMailTransport } from "@/lib/mail/transports";
+import { bindWebReplyThread, webReplySubject } from "@/lib/mail/web-reply";
 import { markWaitingForCustomer } from "@/lib/tickets/reply-status";
 import type { GateVerdict, WorkflowState } from "../state";
 
@@ -96,7 +97,7 @@ export async function sendNode(
 
   const body = verdict.decision === "edit" && verdict.editedBody ? verdict.editedBody : state.outbound.body;
   const [ticketThread] = await db
-    .select({ mailboxConnectionId: tickets.mailboxConnectionId, providerThreadId: tickets.providerThreadId })
+    .select({ mailboxConnectionId: tickets.mailboxConnectionId, providerThreadId: tickets.providerThreadId, source: tickets.source })
     .from(tickets)
     .where(eq(tickets.id, state.ticketId))
     .limit(1);
@@ -122,12 +123,16 @@ export async function sendNode(
   let sent: SentMessage;
   try {
     if (!ticketThread) throw new Error("The ticket's mailbox could not be resolved.");
+    const web = ticketThread.source === "web";
+    const initialWebReply = web && replyToProviderMessageId?.startsWith("web-") &&
+      !state.thread.some((message) => message.direction === "outbound");
     const ticketTransport = transport ?? await getMailTransport(ticketThread.mailboxConnectionId);
     sent = await ticketTransport.send({
       to: state.requesterEmail,
-      subject: replySubject(state.subject),
+      subject: web ? webReplySubject(state.ticketId, state.subject) : replySubject(state.subject),
       bodyText: body,
       threadId: ticketThread.providerThreadId,
+      ...(initialWebReply ? { initialWebReply: true } : {}),
       replyToProviderMessageId,
       inReplyTo,
       references,
@@ -160,6 +165,7 @@ export async function sendNode(
   }
 
   return db.transaction(async (tx) => {
+    await bindWebReplyThread(tx, state.ticketId, sent.providerThreadId, sent.messageIdHeader);
     const [row] = await tx.insert(ticketMessages).values({
       ticketId: state.ticketId,
       direction: "outbound",

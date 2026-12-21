@@ -11,6 +11,39 @@ const formattedList = "<ol><li>Confirm a &lt; b</li><li>Restart.</li></ol>";
 describe("Microsoft Graph transport", () => {
   afterEach(() => vi.unstubAllGlobals());
 
+  it.each(["draft", "send"] as const)("creates the first web reply in %s mode", async (sendMode) => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(Response.json({ id: "new/id", conversationId: "real-thread", internetMessageId: "<reply@example.test>" }))
+      .mockResolvedValueOnce(new Response(null, { status: 202 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const transport = createMicrosoftGraphTransport({
+      id: "web-mailbox", provider: "microsoft", authMode: "application", sendMode, delegatedVia: null,
+      mailboxAddress: "support@example.test", encryptedRefreshToken: null, connectedByUserId: "admin",
+      status: "active", syncCursor: null, sentSyncCursor: null, lastPolledAt: null, lastError: null,
+      createdAt: new Date(), updatedAt: new Date(),
+    });
+
+    await expect(transport.send({
+      to: "customer@example.test", subject: "Re: Help [#1234ABCD]", bodyText: numberedReply,
+      initialWebReply: true, threadId: "web-thread", replyToProviderMessageId: "web-message",
+      inReplyTo: null, references: [],
+    })).resolves.toEqual({
+      providerMessageId: "new/id", providerThreadId: "real-thread",
+      messageIdHeader: "<reply@example.test>", delivery: sendMode === "draft" ? "drafted" : "sent",
+    });
+    const base = "https://graph.microsoft.com/v1.0/users/support%40example.test/messages";
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(sendMode === "send" ? [base, base + "/new%2Fid/send"] : [base]);
+    for (const [, request] of fetchMock.mock.calls) {
+      expect(request.method).toBe("POST");
+      expect(new Headers(request.headers).get("prefer")).toBe('IdType="ImmutableId"');
+    }
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({
+      subject: "Re: Help [#1234ABCD]",
+      toRecipients: [{ emailAddress: { address: "customer@example.test" } }],
+      body: { contentType: "HTML", content: expect.stringContaining(formattedList) },
+    });
+  });
+
   it("verifies and replies from the bound mailbox", async () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(Response.json({ id: "inbox" }))

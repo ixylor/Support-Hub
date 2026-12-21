@@ -83,6 +83,32 @@ describe("ticket replies and review ordering", () => {
     expect(mocks.send).toHaveBeenCalledOnce();
   });
 
+  it("keeps the first web reply on its own ticket when the conversation id is already taken", async () => {
+    const originalId = "web-" + crypto.randomUUID();
+    await db.update(tickets).set({ source: "web", providerThreadId: originalId }).where(eq(tickets.id, ticketId));
+    await db.update(ticketMessages).set({ providerMessageId: "web-" + crypto.randomUUID(), messageIdHeader: null })
+      .where(eq(ticketMessages.id, inboundId));
+    const otherTicketId = await createTestTicket({});
+    try {
+      const [other] = await db.select().from(tickets).where(eq(tickets.id, otherTicketId));
+      mocks.send.mockResolvedValue({
+        providerMessageId: "web-manual-outbound", providerThreadId: other.providerThreadId,
+        messageIdHeader: "<web-reply@example.test>", delivery: "sent",
+      });
+      const response = await POST(request("send", crypto.randomUUID()), context());
+      expect(response.status).toBe(200);
+      expect(mocks.send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        initialWebReply: true, subject: "Re: Login is not working [#" + ticketId.slice(0, 8).toUpperCase() + "]",
+      }));
+      const [saved] = await db.select().from(tickets).where(eq(tickets.id, ticketId));
+      expect(saved.providerThreadId).toBe(originalId);
+      const [outbound] = await db.select().from(ticketMessages).where(eq(ticketMessages.providerMessageId, "web-manual-outbound"));
+      expect(outbound).toMatchObject({ ticketId, messageIdHeader: "<web-reply@example.test>" });
+    } finally {
+      await db.delete(tickets).where(eq(tickets.id, otherTicketId));
+    }
+  });
+
   it("supersedes the pending review before sending and refuses a later approval", async () => {
     const { run, approval } = await review();
     mocks.send.mockResolvedValue({ providerMessageId: crypto.randomUUID(), messageIdHeader: null, delivery: "sent" });

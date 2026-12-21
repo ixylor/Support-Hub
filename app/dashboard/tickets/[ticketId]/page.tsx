@@ -66,7 +66,7 @@ export default async function TicketThreadPage({ params }: { params: Promise<{ t
   const drafted = latestMessage?.direction === "outbound" && latestMessage.delivery === "drafted";
   const waiting = ticket.status === "waiting_on_customer";
   const canDelete = ticket.status === "resolved" || ticket.status === "triaged_out";
-  const source = ticket.source === "microsoft" ? "Outlook" : "Google Workspace";
+  const provider = ticket.mailboxProvider === "microsoft" ? "Outlook" : "Google Workspace";
   const receivedAt = ticket.messages.find(({ direction }) => direction === "inbound")?.sentAt ?? ticket.createdAt;
   const resolveReason = run.replyReason ?? (allowedTicketStatuses(ticket.status).includes("resolved") ? undefined : "Reopen the ticket before resolving it.");
   const replyAvailable = !pendingApproval && !running && !drafted && !waiting;
@@ -110,7 +110,7 @@ export default async function TicketThreadPage({ params }: { params: Promise<{ t
       <TicketDetailsSection title="Mailbox and source">
         <dl className="space-y-2 text-sm">
           <div><dt className="text-muted-foreground">Mailbox</dt><dd><MailboxBadge mailbox={ticket.mailbox} className="max-w-full" /></dd></div>
-          <div><dt className="text-muted-foreground">Source</dt><dd>{source}</dd></div>
+          <div><dt className="text-muted-foreground">Source</dt><dd>{ticket.source === "web" ? "Web form" : provider}</dd></div>
         </dl>
       </TicketDetailsSection>
       <TicketDetailsSection title="Activity">
@@ -141,8 +141,8 @@ export default async function TicketThreadPage({ params }: { params: Promise<{ t
           <h1 className="col-span-2 col-start-1 row-start-2 min-w-0 break-words text-2xl font-semibold leading-tight lg:col-span-1">{ticket.subject}</h1>
           <div className="col-span-2 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-muted-foreground">
             <span className="break-all">{ticket.requesterEmail}</span>
-            <MailboxBadge mailbox={ticket.mailbox} className="max-w-full" />
-            <Badge variant="outline">{source}</Badge>
+            <MailboxBadge mailbox={ticket.mailbox} className="max-w-full" web={ticket.source === "web"} />
+            {ticket.source === "email" && <Badge variant="outline">{provider}</Badge>}
             <LocalTime at={receivedAt} relative />
           </div>
           <div className="col-span-2"><TicketStatusLabel status={ticket.status} /></div>

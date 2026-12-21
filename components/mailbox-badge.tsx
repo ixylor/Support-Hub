@@ -1,13 +1,16 @@
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { mailboxBadgeColor } from "@/lib/mailbox/badge";
 import type { MailboxBadgeMailbox } from "@/lib/mailbox/types";
+import { Badge } from "@/components/ui/badge";
 
-export function MailboxBadge({ mailbox, className = "", compact = false }: { mailbox: MailboxBadgeMailbox; className?: string; compact?: boolean }) {
+export function MailboxBadge({ mailbox, className = "", compact = false, web = false }: {
+  mailbox: MailboxBadgeMailbox; className?: string; compact?: boolean; web?: boolean;
+}) {
   const [localPart, ...domainParts] = mailbox.address.split("@");
   const domain = domainParts.length ? `@${domainParts.join("@")}` : "";
   const kind = mailbox.delegatedVia ? `Shared mailbox via ${mailbox.delegatedVia}` : "Personal mailbox";
   const replyMode = mailbox.sendMode === "draft" ? "Save as draft" : "Send";
-  return (
+  const badge = (
     <TooltipProvider>
       <Tooltip>
         <TooltipTrigger render={<span className={`inline-flex min-w-0 items-center gap-1.5 text-left ${className}`} />}>
@@ -18,4 +21,10 @@ export function MailboxBadge({ mailbox, className = "", compact = false }: { mai
       </Tooltip>
     </TooltipProvider>
   );
+  return web ? (
+    <span className="inline-flex min-w-0 max-w-full items-center gap-1.5">
+      {badge}
+      <Badge variant="outline" className="shrink-0">Web form</Badge>
+    </span>
+  ) : badge;
 }

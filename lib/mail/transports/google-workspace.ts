@@ -50,7 +50,9 @@ function headerValue(headers: Array<{ name: string; value: string }> | undefined
 export function createGoogleWorkspaceTransport(connection: MailboxConnection): MailTransport {
   return {
     async send(message: OutboundMessage): Promise<SentMessage> {
-      if (!message.threadId) {
+      const syntheticThread = message.threadId?.startsWith("web-");
+      const threadId = syntheticThread ? undefined : message.threadId;
+      if (!message.initialWebReply && !threadId && !(syntheticThread && message.inReplyTo)) {
         throw new Error("Cannot send a Google Workspace reply without its Gmail thread id.");
       }
 
@@ -61,33 +63,37 @@ export function createGoogleWorkspaceTransport(connection: MailboxConnection): M
           Authorization: `Bearer ${token}`,
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ raw: encodeRawMessage(message), threadId: message.threadId }),
+        body: JSON.stringify({ raw: encodeRawMessage(message), threadId: message.initialWebReply ? undefined : threadId }),
       });
       if (!response.ok) {
         throw new Error(`Gmail send failed: ${response.status} ${await response.text()}`);
       }
 
-      const sent = (await response.json()) as { id: string };
+      const sent = (await response.json()) as { id: string; threadId?: string };
+      const receipt = {
+        providerMessageId: sent.id,
+        delivery: "sent" as const,
+        ...(message.initialWebReply && sent.threadId ? { providerThreadId: sent.threadId } : {}),
+      };
       try {
         const metadataResponse = await fetch(
           `${GMAIL_BASE}/messages/${encodeURIComponent(sent.id)}?format=metadata&metadataHeaders=Message-ID`,
           { headers: { Authorization: `Bearer ${token}` } }
         );
         if (!metadataResponse.ok) {
-          return { providerMessageId: sent.id, messageIdHeader: null, delivery: "sent" };
+          return { ...receipt, messageIdHeader: null };
         }
         const metadata = (await metadataResponse.json()) as {
           payload?: { headers?: Array<{ name: string; value: string }> };
         };
         return {
-          providerMessageId: sent.id,
-          delivery: "sent",
+          ...receipt,
           messageIdHeader: headerValue(metadata.payload?.headers, "Message-ID"),
         };
       } catch {
         // Sending already succeeded. A metadata read failure must not make the
         // caller retry or report the email itself as failed.
-        return { providerMessageId: sent.id, messageIdHeader: null, delivery: "sent" };
+        return { ...receipt, messageIdHeader: null };
       }
     },
 

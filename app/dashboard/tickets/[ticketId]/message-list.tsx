@@ -90,7 +90,7 @@ function AttachmentItem({ attachment }: { attachment: MessageListAttachment }) {
 
 function MessageBody({ message }: { message: MessageListItem }) {
   const doc = useSyncExternalStore(subscribe, browserDocument, serverDocument);
-  const inbound = message.direction === "inbound";
+  const inbound = message.direction === "inbound" && !message.isWebSubmission;
   const html = doc && inbound && message.bodyHtml ? splitEmailHtml(message.bodyHtml, doc) : null;
   const text = inbound && !message.bodyHtml
     ? doc ? decodeLegacyEmailText(message.body, doc) : decodeHtmlEntities(message.body)
@@ -129,7 +129,9 @@ export function MessageList({ messages }: { messages: MessageListItem[] }) {
           <CardHeader className="min-w-0"><CollapsibleTrigger className="group flex min-h-11 w-full min-w-0 flex-wrap items-center gap-2 text-left">
             <Avatar><AvatarFallback>{message.senderEmail.slice(0, 2).toUpperCase()}</AvatarFallback></Avatar>
             <div className="min-w-0 flex-1">
-              <p className="break-words text-sm font-medium">{message.senderEmail}</p>
+              <p className="break-words text-sm font-medium">
+                {message.senderName ? message.senderName + " · " : ""}{message.senderEmail}
+              </p>
               <p className="text-xs text-muted-foreground">{message.direction === "inbound" ? "Customer" : "Support"} · <LocalTime at={message.sentAt} /></p>
             </div>
             {message.direction === "outbound" ? <Badge variant="secondary" className="max-w-full whitespace-normal">{deliveryLabel(message)}</Badge> : null}

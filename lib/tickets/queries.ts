@@ -31,7 +31,8 @@ export type TicketListItem = {
   lastMessageAt: Date;
   messageCount: number;
   mailbox: MailboxBadgeMailbox;
-  source: (typeof mailboxConnections.$inferSelect)["provider"];
+  source: (typeof tickets.$inferSelect)["source"];
+  mailboxProvider: (typeof mailboxConnections.$inferSelect)["provider"];
 };
 
 export type TicketAttachment = {
@@ -47,6 +48,8 @@ export type TicketMessageWithAttachments = {
   delivery: (typeof ticketMessages.$inferSelect)["delivery"];
   sentVia: (typeof ticketMessages.$inferSelect)["sentVia"];
   senderEmail: string;
+  senderName: string | null;
+  isWebSubmission: boolean;
   body: string;
   draftBody: string | null;
   bodyHtml: string | null;
@@ -58,6 +61,7 @@ export type TicketWithMessages = {
   id: string;
   mailboxConnectionId: string;
   source: TicketListItem["source"];
+  mailboxProvider: TicketListItem["mailboxProvider"];
   createdAt: Date;
   mailbox: MailboxBadgeMailbox;
   subject: string;
@@ -129,7 +133,8 @@ export async function listTickets(
       mailboxDelegatedVia: mailboxConnections.delegatedVia,
       mailboxSendMode: mailboxConnections.sendMode,
       mailboxStatus: mailboxConnections.status,
-      source: mailboxConnections.provider,
+      source: tickets.source,
+      mailboxProvider: mailboxConnections.provider,
       assigneeId: user.id,
       assigneeName: user.name,
       // A ticket with no messages has no max(sentAt) to fall back on, so use
@@ -181,7 +186,8 @@ export async function getTicketWithMessages(
     .select({
       id: tickets.id,
       mailboxConnectionId: tickets.mailboxConnectionId,
-      source: mailboxConnections.provider,
+      source: tickets.source,
+      mailboxProvider: mailboxConnections.provider,
       createdAt: tickets.createdAt,
       mailboxId: mailboxConnections.id,
       mailboxAddress: mailboxConnections.mailboxAddress,
@@ -242,6 +248,7 @@ export async function getTicketWithMessages(
     id: ticket.id,
     mailboxConnectionId: ticket.mailboxConnectionId,
     source: ticket.source,
+    mailboxProvider: ticket.mailboxProvider,
     createdAt: ticket.createdAt,
     mailbox: { id: ticket.mailboxId, address: ticket.mailboxAddress, authMode: ticket.mailboxAuthMode, delegatedVia: ticket.mailboxDelegatedVia, sendMode: ticket.mailboxSendMode, status: ticket.mailboxStatus },
     subject: ticket.subject,
@@ -259,6 +266,8 @@ export async function getTicketWithMessages(
       delivery: message.delivery,
       sentVia: message.sentVia,
       senderEmail: message.senderEmail,
+      senderName: message.senderName,
+      isWebSubmission: ticket.source === "web" && message.direction === "inbound" && message.providerMessageId.startsWith("web-"),
       body: message.body,
       draftBody: message.draftBody,
       bodyHtml: message.bodyHtml,
