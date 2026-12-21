@@ -1,5 +1,5 @@
 import { and, eq, sql } from "drizzle-orm";
-import { db } from "@/lib/db/client";
+import { db, lockDb } from "@/lib/db/client";
 import {
   attachments,
   deletedGoogleThreads,
@@ -7,12 +7,13 @@ import {
   ticketMessages,
   tickets,
 } from "@/lib/db/schema";
-import { enqueue } from "@/lib/jobs/boss";
-import { QUEUES } from "@/lib/jobs/queues";
+import { claimWorkflowRun } from "@/lib/workflow/claim-run";
+import { getActiveRun, getLatestInbound } from "@/lib/workflow/run-availability";
+import { lockReplyDelivery, lockTicket } from "@/lib/tickets/locks";
 import { supersedePendingApprovals } from "@/lib/workflow/approvals";
 import type { ProviderMessage } from "./provider";
 
-const REOPENABLE_STATUSES = ["resolved", "waiting_on_customer"] as const;
+const REOPENABLE_STATUSES = ["resolved", "waiting_on_customer", "triaged_out"] as const;
 
 export async function ingestMessage(
   mailboxConnectionId: string,
@@ -46,7 +47,7 @@ export async function ingestMessage(
     if (deletedThread) return false;
   }
 
-  const ingested = await db.transaction(async (tx) => {
+  const ingested = await lockDb.transaction(async (tx) => {
     const [currentConnection] = await tx
       .select({ provider: mailboxConnections.provider, mailboxAddress: mailboxConnections.mailboxAddress })
       .from(mailboxConnections)
@@ -160,9 +161,7 @@ export async function ingestMessage(
     let isReply = Boolean(existingTicket);
     if (existingTicket) {
       ticketId = existingTicket.id;
-      if (REOPENABLE_STATUSES.includes(existingTicket.status as (typeof REOPENABLE_STATUSES)[number])) {
-        await tx.update(tickets).set({ status: "new" }).where(eq(tickets.id, ticketId));
-      }
+
     } else {
       const [created] = await tx
         .insert(tickets)
@@ -201,6 +200,10 @@ export async function ingestMessage(
       }
     }
 
+    await lockReplyDelivery(tx, ticketId);
+    const ticket = await lockTicket(tx, ticketId);
+    if (!ticket) return null;
+
     const [insertedMessage] = await tx
       .insert(ticketMessages)
       .values({
@@ -208,6 +211,7 @@ export async function ingestMessage(
         direction: "inbound",
         senderEmail: message.senderEmail,
         body: message.bodyText,
+        bodyHtml: message.bodyHtml ?? null,
         providerMessageId: message.providerMessageId,
         messageIdHeader: message.messageIdHeader ?? null,
         inReplyToHeader: message.inReplyToHeader ?? null,
@@ -232,18 +236,18 @@ export async function ingestMessage(
       );
     }
 
-    return { ticketId, isReply };
+    if (insertedMessage.id === (await getLatestInbound(ticketId, tx))?.id) {
+      const active = await getActiveRun(ticketId, tx);
+      if (isReply && (!active || active.status === "waiting_review")) {
+        const retired = await supersedePendingApprovals(ticketId, "customer replied", tx);
+        if (retired || REOPENABLE_STATUSES.some((status) => status === ticket.status)) {
+          await tx.update(tickets).set({ status: "new" }).where(eq(tickets.id, ticketId));
+        }
+      }
+      await claimWorkflowRun(ticketId, isReply ? "customer_reply" : "new_ticket", tx);
+    }
+    return true;
   });
 
-  if (!ingested) return false;
-
-  if (ingested.isReply) {
-    await supersedePendingApprovals(ingested.ticketId);
-  }
-
-  await enqueue(QUEUES.workflowRun, {
-    ticketId: ingested.ticketId,
-    trigger: ingested.isReply ? "customer_reply" : "new_ticket",
-  });
-  return true;
+  return Boolean(ingested);
 }

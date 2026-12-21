@@ -9,7 +9,7 @@ const startCursor = "2026-12-01T00:00:00Z";
 function message(id: string, time = "2026-12-01T00:01:00Z") {
   return {
     id, conversationId: "thread", from: { emailAddress: { address: "customer@example.com" } },
-    subject: "Support", receivedDateTime: time, body: { content: "<p>Hello</p>" },
+    subject: "Support", receivedDateTime: time, body: { content: "Hello\r\n\r\nWorld  ", contentType: "text" },
     internetMessageHeaders: [{ name: "Message-ID", value: "<m@example.com>" }],
   };
 }
@@ -69,21 +69,27 @@ describe("Microsoft Graph application mailbox", () => {
   it("follows nextLink, maps headers and attachments, and advances to the last returned message", async () => {
     const nextLink = `${messageUrl}?$skip=1`;
     const lastTimestamp = "2026-12-01T00:02:00Z";
+    const html = "<p>Hi&nbsp;there</p><p>Second paragraph.</p>";
     fetchMock
       .mockResolvedValueOnce(Response.json({ value: [message("first")], "@odata.nextLink": nextLink }))
       .mockResolvedValueOnce(Response.json({ value: [{ id: "file-id", name: "guide.pdf", contentType: "application/pdf", size: 42 }] }))
-      .mockResolvedValueOnce(Response.json({ value: [message("second", lastTimestamp)] }))
+      .mockResolvedValueOnce(Response.json({ value: [{
+        ...message("second", lastTimestamp), body: { contentType: "html", content: html },
+      }] }))
       .mockResolvedValueOnce(Response.json({ value: [] }));
     const result = await microsoftGraphProvider.getNewMessages("test-token", startCursor, mailbox);
     expect(result.messages).toHaveLength(2);
     expect(result.messages[0]).toMatchObject({
-      bodyText: "Hello",
+      bodyText: "Hello\n\nWorld",
+      bodyHtml: null,
       senderEmail: "customer@example.com",
       messageIdHeader: "<m@example.com>",
       attachments: [{ id: "file-id", filename: "guide.pdf", contentType: "application/pdf", sizeBytes: 42 }],
     });
+    expect(result.messages[1]).toMatchObject({ bodyHtml: html, bodyText: "Hi there\nSecond paragraph." });
     expect(JSON.parse(result.nextCursor)).toEqual({ receivedAt: lastTimestamp, processedIds: ["second"] });
     expect(fetchMock.mock.calls[0][0]).toEqual(expect.stringContaining(`${messageUrl}?`));
+    expect(new Headers(fetchMock.mock.calls[0][1]?.headers).get("prefer")).toBe('outlook.body-content-type="html"');
     expect(fetchMock.mock.calls[1][0]).toBe(`${mailboxUrl}/messages/first/attachments?$select=id,name,contentType,size`);
     expect(fetchMock.mock.calls[2][0]).toBe(nextLink);
   });

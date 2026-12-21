@@ -1,205 +1,80 @@
 "use client";
 
-import {
-  Activity,
-  Bot,
-  CheckCircle2,
-  ChevronDown,
-  CircleAlert,
-  CircleDot,
-  Clock3,
-  MailCheck,
-  Maximize2,
-  Minimize2,
-  RotateCcw,
-  SlidersHorizontal,
-  XCircle,
-} from "lucide-react";
-import { useMemo, useState } from "react";
-import { Task, TaskContent, TaskItem, TaskTrigger } from "@/components/ai-elements/task";
+import { Bot, CheckCircle2, ChevronDown, CircleDot, Clock3, RotateCcw, XCircle } from "lucide-react";
+import { useState } from "react";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import {
-  Empty,
-  EmptyDescription,
-  EmptyHeader,
-  EmptyMedia,
-  EmptyTitle,
-} from "@/components/ui/empty";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardHeader } from "@/components/ui/card";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import type { TimelineEntry } from "@/lib/workflow/timeline";
+import { LocalTime } from "../local-time";
 
-const dateFormatter = new Intl.DateTimeFormat("en-US", {
-  dateStyle: "medium",
-  timeStyle: "short",
-});
+const REVIEW_LABELS: Record<string, string> = {
+  send_email: "Reply review", triage_out: "Triage review", escalate: "Escalation review", close: "Resolution review",
+};
 
-type TimelineFilter = "all" | "agents" | "reviews";
-
-function label(value: string): string {
-  return value.replaceAll("_", " ").replace(/^./, (letter) => letter.toUpperCase());
-}
-
-function statusLabel(status: TimelineEntry["status"]): string {
-  return label(status);
-}
-
-function statusVariant(
-  status: TimelineEntry["status"]
-): "default" | "secondary" | "destructive" | "outline" {
-  if (status === "rejected") return "destructive";
-  if (status === "pending" || status === "auto_approved") return "secondary";
-  if (status === "superseded") return "outline";
-  return "default";
-}
-
-function EntryIcon({ entry }: { entry: TimelineEntry }) {
-  if (entry.status === "pending") return <Clock3 className="size-4 text-warning" />;
-  if (entry.status === "rejected") return <XCircle className="size-4 text-destructive" />;
-  if (entry.status === "superseded") {
+function EntryIcon({ status, kind }: TimelineEntry) {
+  if (status === "pending") return <Clock3 className="size-4 text-warning" />;
+  if (status === "rejected") return <XCircle className="size-4 text-destructive" />;
+  if (status === "superseded" || status === "overridden" || status === "taken_over") {
     return <RotateCcw className="size-4 text-muted-foreground" />;
   }
-  if (entry.status === "auto_approved") {
-    return <MailCheck className="size-4 text-success" />;
-  }
-  if (entry.kind === "agent") return <Bot className="size-4 text-primary" />;
-  return <CheckCircle2 className="size-4 text-success" />;
+  return kind === "agent" ? <Bot className="size-4 text-primary" /> : <CheckCircle2 className="size-4 text-success" />;
+}
+
+function EntrySummary({ entry }: { entry: TimelineEntry }) {
+  return (
+    <>
+      <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-muted"><EntryIcon {...entry} /></span>
+      <span className="min-w-0 flex-1">
+        <span className="flex flex-wrap items-center gap-2">
+          <span className="text-sm font-medium">{REVIEW_LABELS[entry.label] ?? entry.label}</span>
+          <Badge variant={entry.status === "rejected" ? "destructive" : "secondary"} className="h-auto whitespace-normal break-words text-left normal-case tracking-normal">
+            {entry.outcome ?? "Completed"}
+          </Badge>
+        </span>
+        <span className="block text-xs text-muted-foreground"><LocalTime at={entry.at} /></span>
+      </span>
+    </>
+  );
 }
 
 export function RunTimeline({ entries }: { entries: TimelineEntry[] }) {
-  const [filter, setFilter] = useState<TimelineFilter>("all");
-  const [openIds, setOpenIds] = useState<Set<string>>(new Set());
-  const filtered = useMemo(
-    () =>
-      entries.filter(
-        (entry) =>
-          filter === "all" ||
-          (filter === "agents" ? entry.kind === "agent" : entry.kind === "approval")
-      ),
-    [entries, filter]
-  );
-  const allOpen = filtered.length > 0 && filtered.every((entry) => openIds.has(entry.id));
-
-  function toggleAll() {
-    setOpenIds(allOpen ? new Set() : new Set(filtered.map((entry) => entry.id)));
-  }
+  const [filter, setFilter] = useState("all");
+  const filtered = entries.filter(({ kind }) => filter === "all" || kind === (filter === "agents" ? "agent" : "approval"));
 
   return (
-    <Card className="flex min-h-0 flex-col border-0 shadow-none">
-      <CardHeader className="gap-3 border-b px-4 py-4">
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <CardTitle className="flex items-center gap-2 text-sm">
-              <Activity className="size-4 text-primary" />
-              Workflow activity
-            </CardTitle>
-            <p className="mt-1 text-xs text-muted-foreground">
-              <span className="tabular-nums">{entries.length}</span> {entries.length === 1 ? "event" : "events"} · inspect each step for details
-            </p>
-          </div>
-          {filtered.length > 0 ? (
-            <Button
-              aria-label={allOpen ? "Collapse all logs" : "Expand all logs"}
-              size="icon-xs"
-              variant="ghost"
-              onClick={toggleAll}
-            >
-              {allOpen ? <Minimize2 /> : <Maximize2 />}
-            </Button>
-          ) : null}
-        </div>
-        <div className="flex items-center gap-1 rounded-md bg-muted/60 p-1">
-          <SlidersHorizontal className="mx-1 size-3.5 text-muted-foreground" />
-          {(["all", "agents", "reviews"] as const).map((value) => (
-            <Button
-              key={value}
-              size="xs"
-              variant={filter === value ? "secondary" : "ghost"}
-              onClick={() => setFilter(value)}
-            >
-              {value === "all" ? "All" : value === "agents" ? "Agents" : "Reviews"}
-            </Button>
-          ))}
-        </div>
+    <Card size="sm">
+      <CardHeader>
+        <ToggleGroup value={[filter]} onValueChange={([next]) => { if (next) setFilter(next); }}
+          aria-label="Filter workflow activity" size="sm" variant="outline" spacing={0}>
+          <ToggleGroupItem className="normal-case tracking-normal data-pressed:bg-muted data-pressed:text-foreground" value="all">All</ToggleGroupItem>
+          <ToggleGroupItem className="normal-case tracking-normal data-pressed:bg-muted data-pressed:text-foreground" value="agents">Agents</ToggleGroupItem>
+          <ToggleGroupItem className="normal-case tracking-normal data-pressed:bg-muted data-pressed:text-foreground" value="reviews">Reviews</ToggleGroupItem>
+        </ToggleGroup>
       </CardHeader>
-      <CardContent className="min-h-0 overflow-auto px-4 py-3">
+      <CardContent>
         {filtered.length === 0 ? (
-          <Empty className="min-h-48 p-6">
-            <EmptyHeader>
-              <EmptyMedia variant="icon">
-                {entries.length > 0 ? (
-                  <CircleAlert className="text-muted-foreground" />
-                ) : (
-                  <CircleDot className="text-muted-foreground" />
-                )}
-              </EmptyMedia>
-              <EmptyTitle className="text-sm">
-                {entries.length > 0 ? "No matching events" : "No workflow runs yet"}
-              </EmptyTitle>
-              <EmptyDescription>
-                {entries.length > 0
-                  ? "Try another activity filter."
-                  : "Workflow steps and review decisions will appear here."}
-              </EmptyDescription>
-            </EmptyHeader>
-          </Empty>
+          <p className="flex items-center gap-2 py-4 text-sm text-muted-foreground">
+            <CircleDot className="size-4" />{entries.length ? "No matching events." : "No workflow activity yet."}
+          </p>
         ) : (
-          <ol className="flex flex-col gap-2">
-            {filtered.map((entry) => {
-              const kindLabel = entry.kind === "agent" ? "Agent" : "Review";
-              return (
-                <li key={entry.id}>
-                  <Task
-                    open={openIds.has(entry.id)}
-                    onOpenChange={(open) =>
-                      setOpenIds((current) => {
-                        const next = new Set(current);
-                        if (open) next.add(entry.id);
-                        else next.delete(entry.id);
-                        return next;
-                      })
-                    }
-                  >
-                    <div className="rounded-md border bg-background px-3 py-3 transition-colors hover:bg-muted/20">
-                      <TaskTrigger title={label(entry.label)}>
-                        <div className="flex w-full items-center gap-3 text-left">
-                          <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-muted">
-                            <EntryIcon entry={entry} />
-                          </span>
-                          <span className="min-w-0 flex-1">
-                            <span className="flex flex-wrap items-center gap-2">
-                              <span className="truncate text-xs font-semibold">
-                                {label(entry.label)}
-                              </span>
-                              <Badge variant="outline" className="px-1.5 py-0 text-[10px]">
-                                {kindLabel}
-                              </Badge>
-                              <Badge
-                                variant={statusVariant(entry.status)}
-                                className="px-1.5 py-0 text-[10px]"
-                              >
-                                {statusLabel(entry.status)}
-                              </Badge>
-                            </span>
-                            <span className="mt-1 block text-[11px] tabular-nums text-muted-foreground">
-                              {dateFormatter.format(entry.at)}
-                            </span>
-                          </span>
-                          <ChevronDown className="size-4 shrink-0 text-muted-foreground transition-transform group-data-[state=open]:rotate-180" />
-                        </div>
-                      </TaskTrigger>
-                      <TaskContent>
-                        <TaskItem>
-                          <p className="whitespace-pre-wrap break-words text-xs leading-5 text-foreground/80">
-                            {entry.detail}
-                          </p>
-                        </TaskItem>
-                      </TaskContent>
-                    </div>
-                  </Task>
-                </li>
-              );
-            })}
+          <ol className="divide-y">
+            {filtered.map((entry) => (
+              <li key={entry.id}>
+                {entry.detail ? (
+                  <Collapsible>
+                    <CollapsibleTrigger className="group flex w-full items-start gap-3 py-3 text-left">
+                      <EntrySummary entry={entry} />
+                      <ChevronDown className="mt-1 size-4 shrink-0 text-muted-foreground group-data-[panel-open]:rotate-180" />
+                    </CollapsibleTrigger>
+                    <CollapsibleContent>
+                      <p className="mb-3 ml-10 max-w-[72ch] whitespace-pre-wrap break-words text-sm text-muted-foreground">{entry.detail}</p>
+                    </CollapsibleContent>
+                  </Collapsible>
+                ) : <div className="flex items-start gap-3 py-3"><EntrySummary entry={entry} /></div>}
+              </li>
+            ))}
           </ol>
         )}
       </CardContent>

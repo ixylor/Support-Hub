@@ -40,14 +40,15 @@ test("an agent cannot see or reach the integrations page", async ({ page }) => {
   await expect(page).toHaveURL("/dashboard");
 });
 
-test("an admin saves OAuth credentials and can then start a connection", async ({ page }) => {
+test("an admin saves OAuth credentials and can then start a connection", async ({ page, baseURL }) => {
   await signIn(page, adminEmail);
   await page.goto("/dashboard/settings/integrations");
 
-  await page.getByPlaceholder("OAuth client ID").fill("test-client-id");
-  await page.getByPlaceholder("OAuth client secret").fill("test-client-secret");
+  await page.getByLabel("Client ID", { exact: true }).fill("test-client-id");
+  await page.getByLabel("Client secret", { exact: true }).fill("test-client-secret");
   await page.getByRole("button", { name: "Save credentials" }).click();
 
   await expect(page.getByText("Saved.")).toBeVisible();
-  await expect(page.getByRole("link", { name: "Connect Microsoft 365 mailbox" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Sign in with Microsoft" })).toBeVisible();
+  await expect(page.getByText(`${baseURL}/api/integrations/mailbox/callback`, { exact: true })).toBeVisible();
 });

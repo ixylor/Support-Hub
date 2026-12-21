@@ -2,17 +2,18 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vites
 import type { JobWithMetadata, PgBoss } from "pg-boss";
 import { eq } from "drizzle-orm";
 import { db } from "@/lib/db/client";
-import { kbEntries, tickets } from "@/lib/db/schema";
+import { kbEntries } from "@/lib/db/schema";
 import { user } from "@/lib/auth/schema";
 import { RetryableAiError } from "@/lib/ai/errors";
 import * as embeddings from "@/lib/ai/embeddings";
-import { createTestTicket } from "@/lib/test-helpers/tickets";
 import { getBoss, stopBoss } from "./boss";
 import { QUEUES, RETRY_OPTIONS, type JobPayloads } from "./queues";
-import { handleKbProcessJob, handleWorkflowRunJob, registerHandlers } from "./handlers";
+import { handleKbProcessJob, handleWorkflowFailedJob, handleWorkflowRunJob, registerHandlers } from "./handlers";
 
 const workflowMocks = vi.hoisted(() => ({
   startWorkflowRun: vi.fn(),
+  failExpiredWorkflowRun: vi.fn(),
+  failExpiredWorkflowResume: vi.fn(),
   resumeWorkflowRun: vi.fn(),
 }));
 
@@ -22,13 +23,13 @@ it("registers the drainable handlers with retry metadata and no mailbox worker",
   const work = vi.fn();
   await registerHandlers({ work } as unknown as PgBoss);
   expect(work.mock.calls.map(([queue]) => queue)).toEqual([
-    QUEUES.kbProcess, QUEUES.workflowRun, QUEUES.workflowResume,
+    QUEUES.kbProcess, QUEUES.workflowRun, QUEUES.workflowResume, QUEUES.workflowFailed,
   ]);
   for (const [, options] of work.mock.calls) {
     expect(options).toEqual({ batchSize: 1, includeMetadata: true });
   }
   await work.mock.calls[2][2]([{ data: { approvalId: "approval-id" } }]);
-  expect(workflowMocks.resumeWorkflowRun).toHaveBeenCalledWith("approval-id");
+  expect(workflowMocks.resumeWorkflowRun).toHaveBeenCalledWith("approval-id", false);
 });
 
 // Exercises the kb.process handler together with a real pg-boss queue, which
@@ -78,7 +79,7 @@ describe("kb.process handler against a real queue", () => {
     const entryId = entry.id;
 
     const boss = await getBoss();
-    await boss.send(QUEUES.kbProcess, { entryId }, RETRY_OPTIONS);
+    const jobId = await boss.send(QUEUES.kbProcess, { entryId }, { ...RETRY_OPTIONS, priority: 100 });
 
     // Drive every attempt through pg-boss's real retry state machine — fetch()
     // increments retryCount exactly as the running worker would, and fail()
@@ -92,7 +93,7 @@ describe("kb.process handler against a real queue", () => {
         ignoreStartAfter: true,
       });
 
-      expect(job).toBeDefined();
+      expect(job?.id).toBe(jobId);
       expect(job!.retryCount).toBe(attempt);
       expect(job!.retryLimit).toBe(RETRY_OPTIONS.retryLimit);
 
@@ -111,56 +112,27 @@ describe("kb.process handler against a real queue", () => {
 
     // pg-boss agrees the job is terminally done — nothing left to fetch, no
     // further retry is scheduled.
-    const remaining = await boss.fetch(QUEUES.kbProcess, {
-      batchSize: 1,
-      ignoreStartAfter: true,
-    });
-    expect(remaining).toEqual([]);
+    expect((await boss.getJobById(QUEUES.kbProcess, jobId!))?.state).toBe("failed");
+    await boss.deleteJob(QUEUES.kbProcess, jobId!);
   });
 });
 
-describe("workflow.run handler", () => {
-  let ticketId: string;
-  beforeEach(() => {
-    vi.clearAllMocks();
-    vi.spyOn(console, "error").mockImplementation(() => undefined);
-  });
+it.each([false, true])("passes retry exhaustion (%s) to the workflow runner", async (lastAttempt) => {
+  const job = {
+    id: "job-id", data: { ticketId: "ticket-id", runId: "run-id", trigger: "manual" },
+    retryCount: lastAttempt ? RETRY_OPTIONS.retryLimit : 0,
+    retryLimit: RETRY_OPTIONS.retryLimit,
+  } as unknown as JobWithMetadata<JobPayloads["workflow.run"]>;
+  workflowMocks.startWorkflowRun.mockRejectedValueOnce(new Error("Workflow failed."));
+  await expect(handleWorkflowRunJob(job)).rejects.toThrow("Workflow failed.");
+  expect(workflowMocks.startWorkflowRun).toHaveBeenLastCalledWith("ticket-id", "run-id", "job-id", lastAttempt);
+});
 
-  afterEach(() => {
-    vi.restoreAllMocks();
-  });
-
-  it("escalates the ticket when the final retry fails", async () => {
-    ticketId = await createTestTicket({});
-    workflowMocks.startWorkflowRun.mockRejectedValue(new Error("Azure stayed unavailable."));
-    const job = {
-      data: { ticketId, trigger: "new_ticket" },
-      retryCount: RETRY_OPTIONS.retryLimit,
-      retryLimit: RETRY_OPTIONS.retryLimit,
-    } as unknown as JobWithMetadata<JobPayloads["workflow.run"]>;
-
-    await expect(handleWorkflowRunJob(job)).rejects.toThrow("Azure stayed unavailable.");
-
-    const [ticket] = await db.select().from(tickets).where(eq(tickets.id, ticketId));
-    expect(ticket.status).toBe("escalated");
-  });
-
-  it("leaves the ticket alone while another retry remains", async () => {
-    ticketId = await createTestTicket({});
-    workflowMocks.startWorkflowRun.mockRejectedValue(new Error("Temporary failure."));
-    const job = {
-      data: { ticketId, trigger: "customer_reply" },
-      retryCount: RETRY_OPTIONS.retryLimit - 1,
-      retryLimit: RETRY_OPTIONS.retryLimit,
-    } as unknown as JobWithMetadata<JobPayloads["workflow.run"]>;
-
-    await expect(handleWorkflowRunJob(job)).rejects.toThrow("Temporary failure.");
-
-    const [ticket] = await db.select().from(tickets).where(eq(tickets.id, ticketId));
-    expect(ticket.status).toBe("new");
-  });
-
-  afterEach(async () => {
-    await db.delete(tickets).where(eq(tickets.id, ticketId));
-  });
+it("uses the original job identity when handling workflow failures", async () => {
+  const job = {
+    data: { ticketId: "ticket-id", runId: "run-id", trigger: "manual" },
+    sourceId: "original-job-id",
+  } as JobWithMetadata<JobPayloads["workflow.failed"]>;
+  await handleWorkflowFailedJob(job);
+  expect(workflowMocks.failExpiredWorkflowRun).toHaveBeenCalledWith("ticket-id", "run-id", "original-job-id");
 });

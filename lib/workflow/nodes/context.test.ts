@@ -32,6 +32,14 @@ describe("context nodes", () => {
     expect(patch.requesterEmail).toBe("customer@example.test");
   });
 
+  it("trims quoted history and mobile signatures before exposing the thread", async () => {
+    await addInboundMessage(ticketId, "New reply\n\nGet Outlook for Android\n\nFrom: Old <old@example.test>\nSent: Today\nTo: Support\nSubject: Re: Login\n\nOld history");
+
+    const patch = await loadContextNode({ ticketId } as never);
+
+    expect(patch.thread?.[0].body).toBe("New reply");
+  });
+
   it("counts prior outbound questions as info rounds", async () => {
     await addInboundMessage(ticketId, "Help");
 

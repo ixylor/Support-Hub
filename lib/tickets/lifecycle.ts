@@ -1,5 +1,7 @@
 import { and, eq, inArray, sql } from "drizzle-orm";
-import { db } from "@/lib/db/client";
+import { type db, lockDb } from "@/lib/db/client";
+import { getReplyBlockReason } from "@/lib/workflow/run-availability";
+import { lockReplyDelivery, lockTicket } from "./locks";
 import { deletedGoogleThreads, mailboxConnections, tickets } from "@/lib/db/schema";
 
 export const DELETABLE_TICKET_STATUSES = ["resolved", "triaged_out"] as const;
@@ -35,7 +37,7 @@ async function removeCheckpoints(tx: Parameters<Parameters<typeof db.transaction
  * LangGraph's tables and therefore need explicit cleanup here.
  */
 export async function deleteTicket(ticketId: string): Promise<DeleteTicketResult> {
-  const result = await db.transaction(async (tx) => {
+  const result = await lockDb.transaction(async (tx) => {
     const [ticket] = await tx
       .select({
         id: tickets.id,
@@ -67,6 +69,13 @@ export async function deleteTicket(ticketId: string): Promise<DeleteTicketResult
         .onConflictDoNothing({
           target: [deletedGoogleThreads.mailboxAddress, deletedGoogleThreads.providerThreadId],
         });
+    }
+
+    await lockReplyDelivery(tx, ticketId);
+    const current = await lockTicket(tx, ticketId);
+    if (!current) return { ok: false as const, reason: "not_found" as const };
+    if (!isDeletableStatus(current.status) || await getReplyBlockReason(ticketId, tx)) {
+      return { ok: false as const, reason: "not_deletable" as const };
     }
 
     const deleted = await tx

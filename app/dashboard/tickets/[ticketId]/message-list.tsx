@@ -1,5 +1,6 @@
 "use client";
 
+import { useSyncExternalStore } from "react";
 import { ChevronDownIcon, PaperclipIcon } from "lucide-react";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -9,6 +10,15 @@ import {
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
 import { splitQuotedContent } from "@/lib/tickets/quote-trim";
+import { decodeHtmlEntities } from "@/lib/mail/html-to-text";
+import { decodeLegacyEmailText, splitEmailHtml } from "@/lib/mail/email-html";
+import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+import { LocalTime } from "../local-time";
+import { EmailFrame } from "./email-frame";
+
+const subscribe = () => () => {};
+const browserDocument = () => document;
+const serverDocument = () => null;
 
 // Content types safe to render as an inline <img> preview. Kept in sync
 // with the inline allowlist the attachment route enforces server-side —
@@ -35,7 +45,8 @@ export type MessageListItem = {
   delivery: "sent" | "drafted" | null;
   senderEmail: string;
   body: string;
-  sentAtLabel: string;
+  bodyHtml: string | null;
+  sentAt: Date;
   attachments: MessageListAttachment[];
 };
 
@@ -78,25 +89,31 @@ function AttachmentItem({ attachment }: { attachment: MessageListAttachment }) {
   );
 }
 
-function MessageBody({ body }: { body: string }) {
-  const { visible, quoted } = splitQuotedContent(body);
-
-  if (!quoted) {
-    return <p className="whitespace-pre-wrap text-sm">{visible}</p>;
-  }
+function MessageBody({ message }: { message: MessageListItem }) {
+  const doc = useSyncExternalStore(subscribe, browserDocument, serverDocument);
+  const inbound = message.direction === "inbound";
+  const html = doc && inbound && message.bodyHtml ? splitEmailHtml(message.bodyHtml, doc) : null;
+  const text = inbound && !message.bodyHtml
+    ? doc ? decodeLegacyEmailText(message.body, doc) : decodeHtmlEntities(message.body)
+    : message.body;
+  const { visible, quoted } = html?.visible ? html
+    : inbound ? splitQuotedContent(text) : { visible: text, quoted: null };
+  const renderBody = (value: string, history = false) => html?.visible
+    ? <EmailFrame markup={value} title={history ? "Quoted email history" : `Email from ${message.senderEmail}`} />
+    : <p className="max-w-[72ch] whitespace-pre-wrap break-words text-sm leading-relaxed">{value}</p>;
+  if (!quoted) return renderBody(visible);
 
   return (
     <div>
-      <p className="whitespace-pre-wrap text-sm">{visible}</p>
+      {renderBody(visible)}
       <Collapsible>
         <CollapsibleTrigger className="group mt-2 flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground">
-          <ChevronDownIcon className="size-3 transition-transform group-data-[state=open]:rotate-180" />
-          Show quoted text
+          <ChevronDownIcon className="size-3 transition-transform group-data-[panel-open]:rotate-180" />
+          <span className="group-data-[panel-open]:hidden">Show quoted text</span>
+          <span className="hidden group-data-[panel-open]:inline">Hide quoted text</span>
         </CollapsibleTrigger>
         <CollapsibleContent>
-          <p className="mt-2 whitespace-pre-wrap border-l-2 pl-3 text-sm text-muted-foreground">
-            {quoted}
-          </p>
+          <div className="mt-2 border-l-2 pl-3 text-muted-foreground">{renderBody(quoted, true)}</div>
         </CollapsibleContent>
       </Collapsible>
     </div>
@@ -106,26 +123,21 @@ function MessageBody({ body }: { body: string }) {
 export function MessageList({ messages }: { messages: MessageListItem[] }) {
   return (
     <div className="flex min-w-0 flex-col gap-4">
-      <div className="flex items-center justify-between">
-        <div>
-          <h2 className="text-sm font-semibold">Email thread</h2>
-          <p className="text-xs text-muted-foreground">{messages.length} message{messages.length === 1 ? "" : "s"}</p>
-        </div>
-        <span className="text-xs text-muted-foreground">Auto-updates every 15 seconds</span>
-      </div>
+      {messages.length === 0 ? <p className="rounded-lg border p-6 text-sm text-muted-foreground">No messages yet.</p> : null}
       {messages.map((message) => (
-        <Card key={message.id} className={message.direction === "outbound" ? "border-primary/25 bg-primary/[.03]" : ""}>
-          <CardHeader className="grid-cols-[1fr_auto] items-baseline">
-            <div className="min-w-0">
-              <span className="font-medium">{message.direction === "outbound" ? "Support" : message.senderEmail}</span>
-              {message.delivery === "drafted"
-                ? <Badge variant="secondary" className="ml-2">Draft saved in Outlook — not sent</Badge>
-                : <span className="ml-2 text-xs text-muted-foreground">{message.direction === "outbound" ? "sent" : "received"}</span>}
+        <Card key={message.id} size="sm" className={message.direction === "outbound" ? "border-l-2 border-l-primary/60 bg-primary/[.03]" : ""}>
+          <CardHeader className="flex flex-row flex-wrap items-center gap-3">
+            <Avatar><AvatarFallback>{message.senderEmail.slice(0, 2).toUpperCase()}</AvatarFallback></Avatar>
+            <div className="min-w-0 flex-1">
+              <p className="break-words text-sm font-medium">{message.senderEmail}</p>
+              <p className="text-xs text-muted-foreground">{message.direction === "inbound" ? "Customer" : "Support"} · <LocalTime at={message.sentAt} /></p>
             </div>
-            <span className="text-xs tabular-nums text-muted-foreground">{message.sentAtLabel}</span>
+            <Badge variant={message.delivery === "drafted" ? "secondary" : "outline"} className="normal-case tracking-normal">
+              {message.delivery === "drafted" ? "Draft saved in Outlook" : message.direction === "inbound" ? "Received" : "Sent"}
+            </Badge>
           </CardHeader>
           <CardContent>
-            <MessageBody body={message.body} />
+            <MessageBody message={message} />
             {message.attachments.length > 0 ? (
               <ul className="mt-3 flex flex-col gap-2 border-t pt-3">
                 {message.attachments.map((attachment) => (

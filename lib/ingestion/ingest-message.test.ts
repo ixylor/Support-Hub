@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { db } from "@/lib/db/client";
-import { attachments, mailboxConnections, ticketMessages, tickets } from "@/lib/db/schema";
+import { attachments, mailboxConnections, ticketMessages, tickets, workflowRuns } from "@/lib/db/schema";
 import { auth } from "@/lib/auth/server";
 import type { ProviderMessage } from "./provider";
 import { ingestMessage } from "./ingest-message";
@@ -34,6 +34,7 @@ describe("ingestMessage", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    workflowMocks.supersedePendingApprovals.mockResolvedValue(false);
   });
 
   beforeAll(async () => {
@@ -74,7 +75,7 @@ describe("ingestMessage", () => {
 
   it("creates a new ticket and message for an unseen thread", async () => {
     const threadId = crypto.randomUUID();
-    const message = buildMessage({ providerThreadId: threadId });
+    const message = buildMessage({ providerThreadId: threadId, bodyHtml: "<p>I have a <strong>problem</strong>.</p>" });
 
     await ingestMessage(connectionId, message);
 
@@ -87,14 +88,17 @@ describe("ingestMessage", () => {
       .from(ticketMessages)
       .where(eq(ticketMessages.providerMessageId, message.providerMessageId));
     expect(ticketMessage.body).toBe("I have a problem.");
+    expect(ticketMessage.bodyHtml).toBe(message.bodyHtml);
   });
 
   it("threads a second message into the existing ticket for the same thread", async () => {
     const threadId = crypto.randomUUID();
     await ingestMessage(connectionId, buildMessage({ providerThreadId: threadId }));
+    const [initial] = await db.select().from(tickets).where(eq(tickets.providerThreadId, threadId));
+    await db.update(workflowRuns).set({ status: "completed" }).where(eq(workflowRuns.ticketId, initial.id));
     await ingestMessage(
       connectionId,
-      buildMessage({ providerThreadId: threadId, subject: "Re: Help needed" })
+      buildMessage({ providerThreadId: threadId, subject: "Re: Help needed", sentAt: new Date("2026-09-19T11:00:00Z") })
     );
 
     const ticketRows = await db.select().from(tickets).where(eq(tickets.providerThreadId, threadId));
@@ -105,13 +109,15 @@ describe("ingestMessage", () => {
     expect(workflowMocks.enqueue).toHaveBeenNthCalledWith(1, "workflow.run", {
       ticketId: ticketRows[0].id,
       trigger: "new_ticket",
-    });
+      runId: expect.any(String),
+    }, expect.any(Object), { id: expect.any(String), singletonKey: expect.any(String) });
     expect(workflowMocks.enqueue).toHaveBeenNthCalledWith(2, "workflow.run", {
       ticketId: ticketRows[0].id,
       trigger: "customer_reply",
-    });
+      runId: expect.any(String),
+    }, expect.any(Object), { id: expect.any(String), singletonKey: expect.any(String) });
     expect(workflowMocks.supersedePendingApprovals).toHaveBeenCalledOnce();
-    expect(workflowMocks.supersedePendingApprovals).toHaveBeenCalledWith(ticketRows[0].id);
+    expect(workflowMocks.supersedePendingApprovals).toHaveBeenCalledWith(ticketRows[0].id, "customer replied", expect.any(Object));
   });
 
   it("reopens a resolved ticket when a new reply arrives on its thread", async () => {
@@ -119,8 +125,9 @@ describe("ingestMessage", () => {
     await ingestMessage(connectionId, buildMessage({ providerThreadId: threadId }));
     const [ticket] = await db.select().from(tickets).where(eq(tickets.providerThreadId, threadId));
     await db.update(tickets).set({ status: "resolved" }).where(eq(tickets.id, ticket.id));
+    await db.update(workflowRuns).set({ status: "completed" }).where(eq(workflowRuns.ticketId, ticket.id));
 
-    await ingestMessage(connectionId, buildMessage({ providerThreadId: threadId }));
+    await ingestMessage(connectionId, buildMessage({ providerThreadId: threadId, sentAt: new Date("2026-09-19T11:00:00Z") }));
 
     const [reopened] = await db.select().from(tickets).where(eq(tickets.id, ticket.id));
     expect(reopened.status).toBe("new");
@@ -131,8 +138,9 @@ describe("ingestMessage", () => {
     await ingestMessage(connectionId, buildMessage({ providerThreadId: threadId }));
     const [ticket] = await db.select().from(tickets).where(eq(tickets.providerThreadId, threadId));
     await db.update(tickets).set({ status: "waiting_on_customer" }).where(eq(tickets.id, ticket.id));
+    await db.update(workflowRuns).set({ status: "completed" }).where(eq(workflowRuns.ticketId, ticket.id));
 
-    await ingestMessage(connectionId, buildMessage({ providerThreadId: threadId }));
+    await ingestMessage(connectionId, buildMessage({ providerThreadId: threadId, sentAt: new Date("2026-09-19T11:00:00Z") }));
 
     const [reopened] = await db.select().from(tickets).where(eq(tickets.id, ticket.id));
     expect(reopened.status).toBe("new");

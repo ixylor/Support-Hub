@@ -1,11 +1,9 @@
 import { NextResponse } from "next/server";
-import { and, desc, eq } from "drizzle-orm";
 import { auth } from "@/lib/auth/server";
-import { db } from "@/lib/db/client";
-import { ticketApprovals, ticketMessages, tickets } from "@/lib/db/schema";
-import { enqueue } from "@/lib/jobs/boss";
 import { drainAfterResponse } from "@/lib/jobs/after-response";
-import { QUEUES } from "@/lib/jobs/queues";
+import { claimWorkflowRun } from "@/lib/workflow/claim-run";
+import { RUN_REASONS } from "@/lib/workflow/run-availability";
+import { getWorkflowSettings } from "@/lib/workflow/settings";
 
 export async function POST(
   request: Request,
@@ -17,47 +15,28 @@ export async function POST(
   }
 
   const { ticketId } = await params;
-  const [ticket] = await db
-    .select({ id: tickets.id })
-    .from(tickets)
-    .where(eq(tickets.id, ticketId))
-    .limit(1);
-  if (!ticket) {
+  if (!/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(ticketId)) {
     return NextResponse.json({ error: "Ticket not found." }, { status: 404 });
   }
 
-  const [latestInbound] = await db
-    .select({ sentAt: ticketMessages.sentAt })
-    .from(ticketMessages)
-    .where(and(eq(ticketMessages.ticketId, ticketId), eq(ticketMessages.direction, "inbound")))
-    .orderBy(desc(ticketMessages.sentAt))
-    .limit(1);
-  const [latestOutbound] = await db
-    .select({ sentAt: ticketMessages.sentAt })
-    .from(ticketMessages)
-    .where(and(eq(ticketMessages.ticketId, ticketId), eq(ticketMessages.direction, "outbound")))
-    .orderBy(desc(ticketMessages.sentAt))
-    .limit(1);
-  const [pendingApproval] = await db
-    .select({ id: ticketApprovals.id })
-    .from(ticketApprovals)
-    .where(and(eq(ticketApprovals.ticketId, ticketId), eq(ticketApprovals.status, "pending")))
-    .limit(1);
-
-  if (pendingApproval) {
-    return NextResponse.json(
-      { error: "This workflow is already waiting for review. Resolve the pending review before running it again.", code: "PENDING_REVIEW" },
-      { status: 409 }
-    );
+  const input = await request.json().catch(() => null) as { action?: unknown } | null;
+  if (input?.action !== undefined && input.action !== "retry") {
+    return NextResponse.json({ error: "Invalid workflow action." }, { status: 400 });
   }
-  if (latestOutbound && (!latestInbound || latestInbound.sentAt <= latestOutbound.sentAt)) {
-    return NextResponse.json(
-      { error: "There is no new customer email to process. Wait for a reply before running the workflow again.", code: "NO_NEW_EMAIL" },
-      { status: 409 }
-    );
+  try {
+    if (!(await getWorkflowSettings()).isEnabled) {
+      return NextResponse.json({ error: "The workflow is disabled." }, { status: 409 });
+    }
+    const result = await claimWorkflowRun(ticketId, input?.action === "retry" ? "retry" : "manual");
+    if (result.code === "not_found") {
+      return NextResponse.json({ error: "Ticket not found." }, { status: 404 });
+    }
+    if (result.code !== "claimed") {
+      return NextResponse.json({ error: RUN_REASONS[result.code], code: result.code }, { status: 409 });
+    }
+    drainAfterResponse();
+    return NextResponse.json({ ok: true, runId: result.run.id });
+  } catch {
+    return NextResponse.json({ error: "Could not queue the workflow. Try again." }, { status: 503 });
   }
-
-  await enqueue(QUEUES.workflowRun, { ticketId, trigger: "manual" });
-  drainAfterResponse();
-  return NextResponse.json({ ok: true });
 }

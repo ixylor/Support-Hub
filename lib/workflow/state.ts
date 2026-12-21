@@ -65,6 +65,7 @@ export const MAX_INFO_ROUNDS = 3;
 
 export const WorkflowStateAnnotation = Annotation.Root({
   ticketId: Annotation<string>,
+  inboundMessageId: Annotation<string | undefined>,
   graphThreadId: Annotation<string>,
   thread: Annotation<ThreadMessage[]>({
     reducer: (_current, update) => update,

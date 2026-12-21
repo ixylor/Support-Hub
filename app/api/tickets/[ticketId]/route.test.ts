@@ -211,6 +211,21 @@ describe("DELETE /api/tickets/[ticketId]", () => {
     expect((await DELETE(request(), context(ticketId))).status).toBe(404);
   });
 
+  it("does not delete a resolved ticket while a send attempt is in flight", async () => {
+    const ticketId = await createTicket("resolved");
+    await db.insert(ticketSendAttempts).values({
+      ticketId,
+      idempotencyKey: crypto.randomUUID(),
+      status: "sending",
+    });
+    mocks.getSession.mockResolvedValue({ user: { id: adminId, role: "admin" } });
+
+    const response = await DELETE(request(), context(ticketId));
+
+    expect(response.status).toBe(409);
+    expect((await db.select({ id: tickets.id }).from(tickets).where(eq(tickets.id, ticketId)))).toHaveLength(1);
+  });
+
   it("returns not found for malformed or unknown ids", async () => {
     mocks.getSession.mockResolvedValue({ user: { id: adminId, role: "admin" } });
 
@@ -306,6 +321,9 @@ describe("PATCH /api/tickets/[ticketId]", () => {
     expect((await PATCH(patchRequest("escalated"), context(activeTicketId))).status).toBe(403);
 
     const completedTicketId = await createTicket("resolved");
-    expect((await PATCH(patchRequest("new"), context(completedTicketId))).status).toBe(409);
+    expect((await PATCH(patchRequest("new"), context(completedTicketId))).status).toBe(403);
+
+    mocks.getSession.mockResolvedValue({ user: { id: adminId, role: "admin" } });
+    expect((await PATCH(patchRequest("escalated"), context(completedTicketId))).status).toBe(409);
   });
 });

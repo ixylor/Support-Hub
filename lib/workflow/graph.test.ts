@@ -207,6 +207,9 @@ describe("workflow graph", () => {
 
     const [ticket] = await db.select().from(tickets).where(eq(tickets.id, ticketId));
     expect(ticket.status).toBe("pending_review");
+    expect(ticket.category).toBe("technical");
+    expect(ticket.priority).toBe("high");
+    expect(ticket.confidenceScore).toBe("0.95");
   });
 
   it("approving the send gate sends and then asks to close", async () => {
@@ -407,7 +410,7 @@ describe("workflow graph", () => {
     expect(ticket.status).toBe("approved");
     const [attempt] = await db.select().from(ticketSendAttempts).where(eq(ticketSendAttempts.ticketId, ticketId));
     expect(attempt).toMatchObject({ status: "drafted", delivery: "drafted" });
-    const [message] = await db.select().from(ticketMessages).where(eq(ticketMessages.approvalId, attempt.approvalId));
+    const [message] = await db.select().from(ticketMessages).where(eq(ticketMessages.approvalId, attempt.approvalId!));
     expect(message).toMatchObject({ delivery: "drafted", providerMessageId: attempt.providerMessageId });
   });
 
@@ -435,7 +438,7 @@ describe("workflow graph", () => {
     expect((await getPendingApproval(ticketId))?.kind).toBe("escalate");
   });
 
-  it("auto-approves end to end when approval is off and confidence clears the floor", async () => {
+  it("always requires a send review, even when the close decision can be automatic", async () => {
     await db.update(workflowSettings).set({ requireApproval: false, autoSendMinConfidence: "0.8" });
 
     const transport = fakeTransport();
@@ -449,6 +452,9 @@ describe("workflow graph", () => {
     );
 
     await graph.invoke({ ticketId, graphThreadId: `thread-${ticketId}` }, config);
+    expect(transport.sent).toHaveLength(0);
+    expect((await getPendingApproval(ticketId))?.kind).toBe("send_email");
+    await resumeApproval(graph, config, { decision: "approve", editedBody: null, feedback: null, overrideAction: null });
 
     expect(transport.sent).toHaveLength(1);
     const [ticket] = await db.select().from(tickets).where(eq(tickets.id, ticketId));

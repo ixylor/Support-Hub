@@ -17,6 +17,11 @@ vi.mock("@/lib/workflow/approvals", async (importOriginal) => ({
   decideApproval: mocks.decideApproval,
   getApprovalForTicket: mocks.getApprovalForTicket,
 }));
+vi.mock("@/lib/db/client", () => ({
+  db: { transaction: (callback: (tx: object) => Promise<void>) => callback({}) },
+}));
+vi.mock("@/lib/tickets/locks", () => ({ lockTicket: async () => ({}) }));
+vi.mock("@/lib/workflow/run-availability", () => ({ getActiveRun: async () => undefined }));
 vi.mock("@/lib/jobs/boss", () => ({ enqueue: mocks.enqueue }));
 vi.mock("@/lib/jobs/after-response", () => ({ drainAfterResponse: vi.fn() }));
 vi.mock("@/lib/workflow/permissions", () => ({
@@ -35,7 +40,7 @@ const context = { params: Promise.resolve({ ticketId: "t1", approvalId: "a1" }) 
 
 describe("POST /api/tickets/[ticketId]/approvals/[approvalId]", () => {
   beforeEach(() => {
-    vi.clearAllMocks();
+    vi.resetAllMocks();
     mocks.getSession.mockResolvedValue({ user: { id: "user-1", role: "admin" } });
     mocks.getApprovalForTicket.mockResolvedValue({
       id: "a1",
@@ -102,9 +107,15 @@ describe("POST /api/tickets/[ticketId]/approvals/[approvalId]", () => {
     expect(mocks.decideApproval).toHaveBeenCalledWith(
       "a1",
       { decision: "approve", editedBody: null, feedback: null, overrideAction: null },
-      "user-1"
+      "user-1",
+      expect.any(Object)
     );
-    expect(mocks.enqueue).toHaveBeenCalledWith("workflow.resume", { approvalId: "a1" });
+    expect(mocks.enqueue).toHaveBeenCalledWith("workflow.resume", { approvalId: "a1" }, expect.any(Object), { id: "a1", singletonKey: "a1" });
+  });
+
+  it("reports an unavailable queue and allows retrying the decision", async () => {
+    mocks.enqueue.mockRejectedValueOnce(new Error("Queue unavailable"));
+    expect((await POST(post({ decision: "approve" }), context)).status).toBe(503);
   });
 
   it("returns 409 without replaying when another reviewer already decided it", async () => {

@@ -1,38 +1,28 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState } from "react";
-import { CheckCircle2 } from "lucide-react";
+import { useId, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { toast } from "@/components/ui/toast";
+import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
-
-type Mode = "idle" | "edit" | "reject";
-type ApprovalState = "pending" | "resolved";
+import type { ApprovalDecision } from "@/lib/workflow/approvals";
 
 export interface ApprovalProposal {
-  kind?: "answer" | "question";
   body?: string;
   reason?: string;
-  citedChunkIds?: string[];
 }
 
-const OVERRIDE_LABELS: Record<string, string | null> = {
-  send_email: null,
-  triage_out: "Not junk - continue",
+const OVERRIDE_LABELS: Record<string, string> = {
+  triage_out: "Continue processing",
   escalate: "Answer it anyway",
-  close: "Not resolved",
+  close: "Keep ticket open",
 };
 
 export function ApprovalPanel({
-  ticketId,
-  approvalId,
-  kind,
-  confidence,
-  proposal,
-  citations,
-  saveAsDraft = false,
+  ticketId, approvalId, kind, confidence, proposal, citations, saveAsDraft, mailboxAddress, mailUnavailable,
 }: {
   ticketId: string;
   approvalId: string;
@@ -40,179 +30,119 @@ export function ApprovalPanel({
   confidence: number;
   proposal: ApprovalProposal;
   citations: { chunkId: string; entryId: string; title: string }[];
-  saveAsDraft?: boolean;
+  saveAsDraft: boolean;
+  mailboxAddress?: string;
+  mailUnavailable?: string;
 }) {
   const router = useRouter();
-  const [mode, setMode] = useState<Mode>("idle");
+  const helpId = useId();
+  const [mode, setMode] = useState<"idle" | "edit" | "reject">("idle");
   const [text, setText] = useState(proposal.body ?? "");
   const [note, setNote] = useState("");
+  const [busy, setBusy] = useState<ApprovalDecision | null>(null);
+  const [resolved, setResolved] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [approvalState, setApprovalState] = useState<ApprovalState>("pending");
+  const isSend = kind === "send_email";
+  const approveLabel = isSend ? saveAsDraft ? "Save draft in Outlook" : "Send" : kind === "close" ? "Resolve ticket" : "Approve";
+  const reason = mode === "reject" ? (!note.trim() ? "Add a note explaining what was wrong." : undefined)
+    : (isSend ? mailUnavailable : undefined) ?? (mode === "edit" && !text.trim() ? "Type a reply first." : undefined);
 
-  async function decide(body: Record<string, unknown>) {
-    setBusy(true);
+  async function decide(decision: ApprovalDecision, fields: Record<string, string> = {}) {
+    if (busy || resolved || (reason && (decision === "approve" || decision === "edit" || decision === "reject_feedback"))) return;
+    setBusy(decision);
     setError(null);
     try {
       const response = await fetch(`/api/tickets/${ticketId}/approvals/${approvalId}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
+        body: JSON.stringify({ decision, ...fields }),
       });
-      const payload = (await response.json().catch(() => null)) as { error?: string } | null;
-      if (!response.ok) {
-        if (response.status === 409) {
-          // A second tab/reviewer may have decided it first. A stale panel
-          // must never leave buttons that look safe to click again.
-          setApprovalState("resolved");
-          setMode("idle");
-          setError(null);
-          router.refresh();
-          return;
-        }
-        setError(payload?.error ?? "Failed to record the decision.");
-        return;
+      const payload = (await response.json().catch(() => null)) as { error?: string; code?: string } | null;
+      if (response.status === 409) {
+        if (payload?.code === "approval_not_pending") setResolved(true);
+        toast.add({ description: payload?.error ?? "This review is no longer pending.", type: "error" });
+        router.refresh();
+      } else if (!response.ok) {
+        throw new Error(payload?.error ?? "Could not record the decision.");
+      } else {
+        setResolved(true);
+        router.refresh();
       }
-      setApprovalState("resolved");
-      setMode("idle");
-      router.refresh();
-    } catch {
-      setError("Failed to record the decision.");
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "Could not record the decision.");
     } finally {
-      setBusy(false);
+      setBusy(null);
     }
   }
 
-  const overrideLabel = OVERRIDE_LABELS[kind] ?? null;
-  const isCloseApproval = kind === "close";
-  const savesOutlookDraft = kind === "send_email" && saveAsDraft;
-  const resolved = approvalState === "resolved";
-
   return (
-    <Card data-testid="approval-panel" className="mb-6" size="sm">
-      <CardHeader className="flex flex-row items-baseline justify-between gap-4">
-        <CardTitle className="flex items-center gap-2 text-sm">
-          {resolved
-            ? isCloseApproval
-              ? "Ticket resolution recorded"
-              : "Approval recorded"
-            : isCloseApproval
-              ? "Ready to resolve"
-              : "Waiting for approval"}
-          <Badge variant={resolved ? "default" : "secondary"}>
-            {resolved ? <><CheckCircle2 className="size-3" /> Resolved</> : "Action required"}
-          </Badge>
-        </CardTitle>
-        <span className="text-xs tabular-nums text-muted-foreground">
-          {Math.round(confidence * 100)}% confidence
-        </span>
+    <Card data-testid="approval-panel" size="sm" className="mb-5 border-primary/30"
+      data-pause-ticket-refresh={busy || (!resolved && mode !== "idle") ? "" : undefined}>
+      <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
+        <CardTitle>{resolved ? "Review recorded" : kind === "close" ? "Ready to resolve" : "Waiting for review"}</CardTitle>
+        {!resolved ? <Badge variant="secondary" className="normal-case tracking-normal">{Math.round(confidence * 100)}% confidence</Badge> : null}
       </CardHeader>
-      <CardContent className="flex flex-col gap-4">
-        {resolved ? (
-          <p className="text-sm text-muted-foreground" role="status">
-            {isCloseApproval
-              ? "This ticket is resolved. The workflow will continue using the recorded decision."
-              : "This approval is no longer actionable. The workflow will continue using the recorded decision."}
-          </p>
-        ) : null}
-        {proposal.body ? (
-          <div>
-            {isCloseApproval ? (
-              <p className="mb-2 text-xs text-muted-foreground">Reply already sent</p>
-            ) : null}
-            <div className="whitespace-pre-wrap border-l-2 border-primary/40 pl-4 text-sm leading-relaxed">
+      <CardContent className="space-y-3">
+        {isSend && mailboxAddress ? <p className="break-all text-xs text-muted-foreground">From {mailboxAddress}</p> : null}
+        {!resolved && mode === "edit" ? (
+          <Textarea aria-label="Reply" className="max-w-[72ch]" value={text} rows={8} readOnly={!!busy}
+            onChange={(event) => setText(event.target.value)} />
+        ) : proposal.body ? (
+          <div className="max-w-[72ch] whitespace-pre-wrap break-words rounded-md border bg-background p-4 text-sm leading-relaxed">
+            {kind === "close" ? <p className="mb-2 text-xs text-muted-foreground">Previous reply</p> : null}
             {proposal.body}
-            </div>
           </div>
-        ) : (
-          <p className="text-sm leading-relaxed">{proposal.reason}</p>
-        )}
+        ) : <p className="text-sm leading-relaxed">{proposal.reason}</p>}
 
         {citations.length > 0 ? (
           <p className="text-xs text-muted-foreground">
-            Sources:{" "}
+            Sources{" "}
             {citations.map((citation, index) => (
-              <span key={citation.chunkId}>
-                {index > 0 ? ", " : ""}
-                <a className="underline" href={`/dashboard/knowledge-base#${citation.entryId}`}>
-                  {citation.title}
-                </a>
+              <span key={citation.chunkId}>{index > 0 ? ", " : ""}
+                <a className="underline" href={`/dashboard/knowledge-base#${citation.entryId}`}>{citation.title}</a>
               </span>
             ))}
           </p>
         ) : null}
 
-        {!resolved && mode === "edit" ? (
-          <div className="flex flex-col gap-3">
-            <Textarea
-              aria-label="Reply"
-              value={text}
-              rows={8}
-              onChange={(event) => setText(event.target.value)}
-            />
-            <div className="flex flex-wrap gap-2">
-              <Button disabled={busy} onClick={() => decide({ decision: "edit", editedBody: text })}>
-                {savesOutlookDraft ? "Save draft in Outlook" : "Send"}
-              </Button>
-              <Button variant="ghost" disabled={busy} onClick={() => setMode("idle")}>
-                Cancel
-              </Button>
-            </div>
-          </div>
-        ) : null}
-
         {!resolved && mode === "reject" ? (
-          <div className="flex flex-col gap-3">
-            <Textarea
-              aria-label="What was wrong"
-              value={note}
-              rows={4}
-              placeholder="What should be different?"
-              onChange={(event) => setNote(event.target.value)}
-            />
-            <div className="flex flex-wrap gap-2">
-              <Button
-                disabled={busy}
-                onClick={() => decide({ decision: "reject_feedback", feedback: note })}
-              >
-                Send back
-              </Button>
-              <Button variant="ghost" disabled={busy} onClick={() => setMode("idle")}>
-                Cancel
-              </Button>
-            </div>
-          </div>
+          <Textarea aria-label="What was wrong" className="max-w-[72ch]" value={note} rows={4} readOnly={!!busy}
+            placeholder="What should be different?" onChange={(event) => setNote(event.target.value)} />
         ) : null}
 
-        {!resolved && mode === "idle" ? (
-          <div className="flex flex-wrap gap-2">
-            <Button disabled={busy} onClick={() => decide({ decision: "approve" })}>
-              {isCloseApproval ? "Resolve ticket" : savesOutlookDraft ? "Approve Outlook draft" : "Approve"}
-            </Button>
-            {proposal.body ? (
-              <Button variant="outline" disabled={busy} onClick={() => setMode("edit")}>
-                Edit &amp; approve
+        {!resolved ? (
+          <div className="flex flex-wrap items-center gap-2">
+            {mode === "reject" ? (
+              <Button disabled={!!busy || !!reason} aria-describedby={reason ? helpId : undefined}
+                aria-busy={busy === "reject_feedback"} onClick={() => decide("reject_feedback", { feedback: note })}>
+                {busy === "reject_feedback" ? <Spinner /> : null} Send back
               </Button>
-            ) : null}
-            <Button variant="outline" disabled={busy} onClick={() => setMode("reject")}>
-              Reject with feedback
-            </Button>
-            {overrideLabel ? (
-              <Button
-                variant="outline"
-                disabled={busy}
-                onClick={() => decide({ decision: "override", overrideAction: "continue" })}
-              >
-                {overrideLabel}
+            ) : (
+              <Button disabled={!!busy || !!reason} aria-describedby={reason ? helpId : undefined}
+                aria-busy={busy === "approve" || busy === "edit"}
+                onClick={() => mode === "edit" ? decide("edit", { editedBody: text }) : decide("approve")}>
+                {busy === "approve" || busy === "edit" ? <Spinner /> : null} {approveLabel}
               </Button>
-            ) : null}
-            <Button variant="ghost" disabled={busy} onClick={() => decide({ decision: "take_over" })}>
-              Take it over
-            </Button>
+            )}
+            {mode === "idle" ? (
+              <>
+                {isSend && proposal.body ? <Button variant="outline" disabled={!!busy} onClick={() => setMode("edit")}>Edit reply</Button> : null}
+                <Button variant="outline" disabled={!!busy} onClick={() => setMode("reject")}>Reject with feedback</Button>
+                {OVERRIDE_LABELS[kind] ? (
+                  <Button variant="outline" disabled={!!busy} aria-busy={busy === "override"}
+                    onClick={() => decide("override", { overrideAction: "continue" })}>
+                    {busy === "override" ? <Spinner /> : null} {OVERRIDE_LABELS[kind]}
+                  </Button>
+                ) : null}
+                <Button variant="ghost" disabled={!!busy} aria-busy={busy === "take_over"} onClick={() => decide("take_over")}>
+                  {busy === "take_over" ? <Spinner /> : null} Take over
+                </Button>
+              </>
+            ) : <Button variant="ghost" disabled={!!busy} onClick={() => setMode("idle")}>Cancel</Button>}
           </div>
         ) : null}
-
-        {error ? <p className="text-sm text-destructive">{error}</p> : null}
+        {!resolved && reason ? <p id={helpId} className="text-xs text-muted-foreground">{reason}</p> : null}
+        {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
       </CardContent>
     </Card>
   );

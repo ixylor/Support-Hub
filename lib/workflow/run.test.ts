@@ -2,158 +2,107 @@ import { Command } from "@langchain/langgraph";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { db } from "@/lib/db/client";
-import { ticketApprovals, ticketSendAttempts, tickets, workflowSettings } from "@/lib/db/schema";
-import { createTestTicket } from "@/lib/test-helpers/tickets";
-import { resumeWorkflowRun, startWorkflowRun } from "./run";
+import { ticketApprovals, tickets, workflowRuns, workflowSettings } from "@/lib/db/schema";
+import { addInboundMessage, createTestTicket } from "@/lib/test-helpers/tickets";
+import { failExpiredWorkflowRun, resumeWorkflowRun, startWorkflowRun } from "./run";
 
 const invoke = vi.fn();
+const getState = vi.fn();
 vi.mock("./graph", () => ({
-  compileWorkflowGraph: async () => ({ invoke: (...args: unknown[]) => invoke(...args) }),
+  compileWorkflowGraph: async () => ({ invoke, getState }),
 }));
-vi.mock("@/lib/mail/transports", () => ({ getMailTransport: async () => ({}) }));
+vi.mock("@/lib/jobs/boss", () => ({ enqueue: vi.fn(), QUEUES: { workflowRun: "workflow.run" } }));
 
-describe("workflow run", () => {
+describe("workflow run jobs", () => {
   let ticketId: string;
+  let inboundMessageId: string;
 
   beforeEach(async () => {
-    vi.clearAllMocks();
+    vi.resetAllMocks();
+    getState.mockResolvedValue({ values: {}, next: [] });
     await db.update(workflowSettings).set({ isEnabled: true });
     ticketId = await createTestTicket({});
+    inboundMessageId = await addInboundMessage(ticketId, "Please help.");
   });
 
   afterEach(async () => {
-    await db.delete(ticketSendAttempts).where(eq(ticketSendAttempts.ticketId, ticketId));
-    await db.delete(ticketApprovals).where(eq(ticketApprovals.ticketId, ticketId));
     await db.delete(tickets).where(eq(tickets.id, ticketId));
   });
 
-  it("starts the graph on a thread derived from the ticket", async () => {
-    await startWorkflowRun(ticketId);
+  async function queuedRun() {
+    const [row] = await db.insert(workflowRuns).values({
+      ticketId, inboundMessageId, trigger: "manual", jobId: crypto.randomUUID(),
+    }).returning();
+    return row;
+  }
 
-    expect(invoke).toHaveBeenCalledTimes(1);
-    const [input, config] = invoke.mock.calls[0];
-    expect(input).toEqual({ ticketId, graphThreadId: `ticket:${ticketId}` });
-    expect(config.configurable.thread_id).toBe(`ticket:${ticketId}`);
+  async function approval(status: "pending" | "decided" | "superseded") {
+    const [row] = await db.insert(ticketApprovals).values({
+      ticketId, graphThreadId: `ticket:${ticketId}`, kind: "send_email",
+      proposal: { body: "Draft" }, confidence: "0.9", status,
+      decision: status === "decided" ? "edit" : null, editedBody: "Reviewed reply",
+    }).returning();
+    return row;
+  }
+
+  it("starts a run on its inbound checkpoint and ignores stale queue deliveries", async () => {
+    const row = await queuedRun();
+    await startWorkflowRun(ticketId, row.id, crypto.randomUUID(), false);
+    expect(invoke).not.toHaveBeenCalled();
+    await startWorkflowRun(ticketId, row.id, row.jobId!, false);
+    await startWorkflowRun(ticketId, row.id, row.jobId!, false);
+    const graphThreadId = `ticket:${ticketId}:inbound:${inboundMessageId}`;
+    expect(invoke).toHaveBeenCalledExactlyOnceWith(
+      { ticketId, graphThreadId, inboundMessageId },
+      expect.objectContaining({ configurable: { thread_id: graphThreadId } }),
+    );
   });
 
-  it("does nothing when the master switch is off", async () => {
+  it("marks a lost final attempt failed without affecting a different job", async () => {
+    const row = await queuedRun();
+    await failExpiredWorkflowRun(ticketId, row.id, crypto.randomUUID());
+    const [queued] = await db.select().from(workflowRuns).where(eq(workflowRuns.id, row.id));
+    expect(queued.status).toBe("queued");
+    await failExpiredWorkflowRun(ticketId, row.id, row.jobId!);
+    const [failed] = await db.select().from(workflowRuns).where(eq(workflowRuns.id, row.id));
+    expect(failed).toMatchObject({ status: "failed", finishedAt: expect.any(Date) });
+  });
+
+  it("does not invoke the graph when the master switch is off", async () => {
     await db.update(workflowSettings).set({ isEnabled: false });
-
-    await startWorkflowRun(ticketId);
-
+    const row = await queuedRun();
+    await startWorkflowRun(ticketId, row.id, row.jobId!, false);
     expect(invoke).not.toHaveBeenCalled();
   });
 
-  it("resumes a decided approval on its original thread", async () => {
-    const [approval] = await db
-      .insert(ticketApprovals)
-      .values({
-        ticketId,
-        graphThreadId: `ticket:${ticketId}`,
-        kind: "send_email",
-        proposal: { body: "Draft" },
-        confidence: "0.9",
-        status: "decided",
-        decision: "edit",
-        editedBody: "Reviewed reply",
-        decidedAt: new Date(),
-      })
-      .returning({ id: ticketApprovals.id });
-
-    await resumeWorkflowRun(approval.id);
-    await resumeWorkflowRun(approval.id);
-
+  it("serializes duplicate resume jobs on the original approval thread", async () => {
+    const row = await approval("decided");
+    getState.mockResolvedValue({ values: { pendingApproval: { id: row.id } }, next: ["gate_send_await"] });
+    await Promise.all([resumeWorkflowRun(row.id, false), resumeWorkflowRun(row.id, false)]);
     expect(invoke).toHaveBeenCalledTimes(1);
     const [input, config] = invoke.mock.calls[0];
     expect(input).toBeInstanceOf(Command);
     expect(input).toMatchObject({
-      resume: {
-        decision: "edit",
-        editedBody: "Reviewed reply",
-        feedback: null,
-        overrideAction: null,
-      },
+      resume: { decision: "edit", editedBody: "Reviewed reply", feedback: null, overrideAction: null },
     });
-    expect(config.configurable.thread_id).toBe(`ticket:${ticketId}`);
-
-    const [resumed] = await db
-      .select({ status: ticketApprovals.status })
-      .from(ticketApprovals)
-      .where(eq(ticketApprovals.id, approval.id));
-    expect(resumed.status).toBe("superseded");
-  });
-
-  it("does not resume a pending, superseded, or missing approval", async () => {
-    const [approval] = await db
-      .insert(ticketApprovals)
-      .values({
-        ticketId,
-        graphThreadId: `ticket:${ticketId}`,
-        kind: "send_email",
-        proposal: { body: "Draft" },
-        confidence: "0.9",
-      })
-      .returning({ id: ticketApprovals.id });
-
-    await resumeWorkflowRun(approval.id);
-    await db
-      .update(ticketApprovals)
-      .set({ status: "superseded" })
-      .where(eq(ticketApprovals.id, approval.id));
-    await resumeWorkflowRun(approval.id);
-    await resumeWorkflowRun(crypto.randomUUID());
-
-    expect(invoke).not.toHaveBeenCalled();
-  });
-
-  it("serializes duplicate resume jobs for one approval", async () => {
-    const [approval] = await db
-      .insert(ticketApprovals)
-      .values({
-        ticketId,
-        graphThreadId: `ticket:${ticketId}`,
-        kind: "send_email",
-        proposal: { body: "Draft" },
-        confidence: "0.9",
-        status: "decided",
-        decision: "approve",
-        decidedAt: new Date(),
-      })
-      .returning({ id: ticketApprovals.id });
-    invoke.mockImplementation(async () => new Promise((resolve) => setTimeout(resolve, 25)));
-
-    await Promise.all([resumeWorkflowRun(approval.id), resumeWorkflowRun(approval.id)]);
-
-    expect(invoke).toHaveBeenCalledTimes(1);
-  });
-
-  it("does not replay an approval that already has a send claim", async () => {
-    const [approval] = await db
-      .insert(ticketApprovals)
-      .values({
-        ticketId,
-        graphThreadId: `ticket:${ticketId}`,
-        kind: "send_email",
-        proposal: { body: "Draft" },
-        confidence: "0.9",
-        status: "decided",
-        decision: "approve",
-        decidedAt: new Date(),
-      })
-      .returning({ id: ticketApprovals.id });
-    await db.insert(ticketSendAttempts).values({
-      ticketId,
-      approvalId: approval.id,
-      status: "sent",
-    });
-
-    await resumeWorkflowRun(approval.id);
-
-    expect(invoke).not.toHaveBeenCalled();
-    const [consumed] = await db
-      .select({ status: ticketApprovals.status })
-      .from(ticketApprovals)
-      .where(eq(ticketApprovals.id, approval.id));
+    expect(config.configurable.thread_id).toBe(row.graphThreadId);
+    const [consumed] = await db.select().from(ticketApprovals).where(eq(ticketApprovals.id, row.id));
     expect(consumed.status).toBe("superseded");
+  });
+
+  it("does not resume pending, superseded, and missing approvals", async () => {
+    const pending = await approval("pending");
+    const superseded = await approval("superseded");
+    await resumeWorkflowRun(pending.id, false);
+    await resumeWorkflowRun(superseded.id, false);
+    await resumeWorkflowRun(crypto.randomUUID(), false);
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("does not replay a prior decision after the checkpoint has advanced", async () => {
+    const row = await approval("decided");
+    getState.mockResolvedValue({ values: { pendingApproval: null }, next: ["gate_close_begin"], createdAt: "2026-12-21" });
+    await resumeWorkflowRun(row.id, false);
+    expect(invoke).toHaveBeenCalledExactlyOnceWith(null, expect.any(Object));
   });
 });

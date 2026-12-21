@@ -1,4 +1,5 @@
 import { MailboxAccessError, MailboxRequestError } from "@/lib/mailbox/errors";
+import { htmlToText, normalizeMailText } from "@/lib/mail/html-to-text";
 import type { AttachmentRef, MailProvider, ProviderMessage } from "../provider";
 
 const GRAPH_BASE = "https://graph.microsoft.com/v1.0";
@@ -116,10 +117,6 @@ export async function verifyMicrosoftMailbox(accessToken: string, mailboxAddress
   await graphRequest(graphMailboxUrl(mailboxAddress, "/mailFolders/inbox?$select=id"), accessToken, "mailbox check");
 }
 
-function stripHtml(html: string): string {
-  return html.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
-}
-
 async function listAttachments(
   accessToken: string, messageId: string, mailboxAddress: string, signal?: AbortSignal
 ): Promise<AttachmentRef[]> {
@@ -146,7 +143,7 @@ interface GraphMessage {
   from?: { emailAddress?: { address?: string } };
   sender?: { emailAddress?: { address?: string } };
   subject: string;
-  body: { content: string };
+  body: { content: string; contentType?: string };
   receivedDateTime: string;
   internetMessageHeaders?: Array<{ name: string; value: string }>;
 }
@@ -173,7 +170,10 @@ async function getNewMessages(accessToken: string, cursor: string | null, mailbo
   while (url && messages.length < MESSAGE_LIMIT) {
     if (pages.has(url)) throw new Error("Microsoft Graph repeated a message pagination URL.");
     pages.add(url);
-    const response = await graphRequest(url, accessToken, "message list", { signal });
+    const response = await graphRequest(url, accessToken, "message list", {
+      signal,
+      headers: { Prefer: 'outlook.body-content-type="html"' },
+    });
     const page = await response.json() as { value: GraphMessage[]; "@odata.nextLink"?: string };
     const items = page.value.filter((item) => !seen.has(item.id)).slice(0, MESSAGE_LIMIT - messages.length);
     for (let start = 0; start < items.length; start += 8) {
@@ -186,7 +186,10 @@ async function getNewMessages(accessToken: string, cursor: string | null, mailbo
           providerThreadId: item.conversationId,
           senderEmail: item.from?.emailAddress?.address ?? item.sender?.emailAddress?.address ?? "",
           subject: item.subject,
-          bodyText: stripHtml(item.body.content),
+          bodyText: item.body.contentType?.toLowerCase() === "html"
+            ? htmlToText(item.body.content)
+            : normalizeMailText(item.body.content),
+          bodyHtml: item.body.contentType?.toLowerCase() === "html" ? item.body.content : null,
           sentAt: new Date(item.receivedDateTime),
           attachments: await listAttachments(accessToken, item.id, mailboxAddress, signal),
           messageIdHeader: header("message-id"),

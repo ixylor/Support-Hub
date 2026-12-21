@@ -132,6 +132,41 @@ describe("splitQuotedContent", () => {
     expect(result.quoted).toContain("Head of Operations");
   });
 
+  it.each([
+    "Get Outlook for Android",
+    "Get Outlook for iOS",
+    "Sent from my iPhone",
+    "Sent from my iPad",
+    "Sent from my Android",
+    "Sent from Outlook for Android",
+    "Sent from Mail for Windows",
+  ])("collapses a mobile footer: %s", (footer) => {
+    const result = splitQuotedContent(`The new reply.\n\n${footer}\n\nFrom: Alex <alex@example.com>\nSent: Today\nTo: Support <support@example.com>\nSubject: Re: Help\n\nOld text`);
+    expect(result.visible).toBe("The new reply.");
+    expect(result.quoted).toContain(footer);
+  });
+
+  it("keeps only the new text from a realistic Outlook mobile reply", () => {
+    const body = [
+      "The export is working now, thank you!",
+      "",
+      "Get Outlook for Android",
+      "",
+      "From: Support <support@imeld.ai>",
+      "Sent: Monday, December 21, 2026 10:00 AM",
+      "To: Alex <alex@example.com>",
+      "Subject: Re: Export issue",
+      "",
+      "The export was failing for me.",
+    ].join("\n");
+    expect(splitQuotedContent(body).visible).toBe("The export is working now, thank you!");
+  });
+
+  it("trims flattened Outlook history from legacy messages", () => {
+    expect(splitQuotedContent("New reply. From: Alex <alex@example.com> Sent: Today To: Support Subject: Help Old text"))
+      .toEqual({ visible: "New reply.", quoted: "From: Alex <alex@example.com> Sent: Today To: Support Subject: Help Old text" });
+  });
+
   it("does not collapse to an empty body when the entire message is quoted (a bare forward)", () => {
     const body = [
       "On Fri, Jan 10, 2025 at 9:00 AM Original Sender <orig@example.com> wrote:",

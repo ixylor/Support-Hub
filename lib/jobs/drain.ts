@@ -1,6 +1,6 @@
 import type { JobWithMetadata } from "pg-boss";
 import { getBoss } from "./boss";
-import { handleKbProcessJob, handleWorkflowResumeJob, handleWorkflowRunJob } from "./handlers";
+import { handleKbProcessJob, handleWorkflowFailedJob, handleWorkflowResumeJob, handleWorkflowRunJob } from "./handlers";
 import { QUEUES, type JobPayloads } from "./queues";
 
 export async function drainQueues({ deadlineMs, supervise = false }: { deadlineMs: number; supervise?: boolean }) {
@@ -12,7 +12,7 @@ export async function drainQueues({ deadlineMs, supervise = false }: { deadlineM
   // Scheduled invocations may end before pg-boss's supervisor timer fires.
   // Run queue maintenance here so expired jobs can still be retried.
   if (supervise) {
-    for (const queue of [QUEUES.kbProcess, QUEUES.workflowRun, QUEUES.workflowResume]) {
+    for (const queue of [QUEUES.kbProcess, QUEUES.workflowRun, QUEUES.workflowResume, QUEUES.workflowFailed]) {
       if (Date.now() >= deadlineMs) break;
       await boss.supervise(queue);
     }
@@ -43,7 +43,8 @@ export async function drainQueues({ deadlineMs, supervise = false }: { deadlineM
     const kb = await runOne(QUEUES.kbProcess, handleKbProcessJob);
     const workflow = await runOne(QUEUES.workflowRun, handleWorkflowRunJob);
     const resume = await runOne(QUEUES.workflowResume, handleWorkflowResumeJob);
-    if (!kb && !workflow && !resume) break;
+    const workflowFailed = await runOne(QUEUES.workflowFailed, handleWorkflowFailedJob);
+    if (!kb && !workflow && !resume && !workflowFailed) break;
   }
 
   return { processed: completed + failed, completed, failed };

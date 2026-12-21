@@ -3,7 +3,6 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { CheckCircle2 } from "lucide-react";
-import { RiErrorWarningLine } from "@remixicon/react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -15,11 +14,14 @@ import {
   CommandList,
 } from "@/components/ui/command";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { toast } from "@/components/ui/toast";
+import { allowedTicketStatuses } from "@/lib/tickets/status-transitions";
 import { Spinner } from "@/components/ui/spinner";
 import {
   PRIORITIES,
   PRIORITY_LABELS,
   PRIORITY_VARIANTS,
+  STATUS_DOT_COLORS,
   STATUS_LABELS,
   STATUS_VARIANTS,
   type TicketStatus,
@@ -35,17 +37,14 @@ type AssignPayload = {
 
 type StatusPayload = { status: TicketStatus };
 
-const STATUS_OPTIONS: TicketStatus[] = [
-  "new",
-  "pending_review",
-  "approved",
-  "escalated",
-  "waiting_on_customer",
-  "resolved",
-  "triaged_out",
-];
-
-const TERMINAL_STATUSES: TicketStatus[] = ["resolved", "triaged_out"];
+function StatusBadge({ status, title }: { status: TicketStatus; title?: string }) {
+  return (
+    <Badge variant={STATUS_VARIANTS[status]} className="normal-case tracking-normal" title={title}>
+      <span aria-hidden="true" className={cn("size-1.5 rounded-full", STATUS_DOT_COLORS[status])} />
+      {STATUS_LABELS[status]}
+    </Badge>
+  );
+}
 
 // Shared plumbing for both pickers: POST the one field that changed, then
 // let the server re-render the row. Fields left out are untouched, so
@@ -53,11 +52,12 @@ const TERMINAL_STATUSES: TicketStatus[] = ["resolved", "triaged_out"];
 function useInlineAssign(ticketId: string) {
   const router = useRouter();
   const [saving, setSaving] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<string | null>(null);
 
   async function submit(payload: AssignPayload) {
+    if (saving) return;
     setSaving(true);
-    setFailed(false);
+    setFailed(null);
     try {
       const response = await fetch(`/api/tickets/${ticketId}/assign`, {
         method: "POST",
@@ -65,11 +65,17 @@ function useInlineAssign(ticketId: string) {
         body: JSON.stringify(payload),
       });
       if (!response.ok) {
-        throw new Error("Assignment failed.");
+        const payload = (await response.json().catch(() => null)) as { error?: string } | null;
+        if (response.status === 409) {
+          toast.add({ description: payload?.error ?? "Could not save.", type: "error" });
+          router.refresh();
+          return;
+        }
+        throw new Error(payload?.error ?? "Could not save the assignment.");
       }
       router.refresh();
-    } catch {
-      setFailed(true);
+    } catch (error) {
+      setFailed(error instanceof Error ? error.message : "Could not save. Try again.");
     } finally {
       setSaving(false);
     }
@@ -81,21 +87,30 @@ function useInlineAssign(ticketId: string) {
 function useStatusUpdate(ticketId: string) {
   const router = useRouter();
   const [saving, setSaving] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<string | null>(null);
 
   async function submit({ status }: StatusPayload) {
+    if (saving) return;
     setSaving(true);
-    setFailed(false);
+    setFailed(null);
     try {
       const response = await fetch(`/api/tickets/${ticketId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ status }),
       });
-      if (!response.ok) throw new Error("Status update failed.");
+      if (!response.ok) {
+        const payload = (await response.json().catch(() => null)) as { error?: string } | null;
+        if (response.status === 409) {
+          toast.add({ description: payload?.error ?? "Could not save.", type: "error" });
+          router.refresh();
+          return;
+        }
+        throw new Error(payload?.error ?? "Could not update the status.");
+      }
       router.refresh();
-    } catch {
-      setFailed(true);
+    } catch (error) {
+      setFailed(error instanceof Error ? error.message : "Could not save. Try again.");
     } finally {
       setSaving(false);
     }
@@ -109,16 +124,8 @@ function useStatusUpdate(ticketId: string) {
 const TRIGGER_CLASS =
   "-mx-2 flex w-full items-center gap-1.5 rounded-sm px-2 py-1 text-left text-sm transition-colors hover:bg-muted focus-visible:bg-muted focus-visible:outline-none disabled:opacity-60";
 
-function FailureMark({ failed }: { failed: boolean }) {
-  if (!failed) {
-    return null;
-  }
-  return (
-    <RiErrorWarningLine
-      className="size-3.5 shrink-0 text-destructive"
-      aria-label="Could not save. Try again."
-    />
-  );
+function FailureMark({ failed }: { failed: string | null }) {
+  return failed ? <span role="alert" className="whitespace-normal text-xs text-destructive">{failed}</span> : null;
 }
 
 export function AssigneePicker({
@@ -148,7 +155,7 @@ export function AssigneePicker({
         <button
           type="button"
           className={TRIGGER_CLASS}
-          disabled={saving}
+          disabled={saving} aria-busy={saving} data-pause-ticket-refresh={saving ? "" : undefined}
           aria-label={
             currentAssignee ? `Assigned to ${currentAssignee.name}. Change.` : "Assign this ticket"
           }
@@ -191,7 +198,7 @@ export function PriorityPicker({
           <button
             type="button"
             className={TRIGGER_CLASS}
-            disabled={saving}
+            disabled={saving} aria-busy={saving} data-pause-ticket-refresh={saving ? "" : undefined}
             aria-label={
               currentPriority
                 ? `Priority ${PRIORITY_LABELS[currentPriority]}. Change.`
@@ -200,7 +207,7 @@ export function PriorityPicker({
           >
             {saving ? <Spinner className="size-3.5" /> : null}
             {currentPriority ? (
-              <Badge variant={PRIORITY_VARIANTS[currentPriority]}>
+              <Badge variant={PRIORITY_VARIANTS[currentPriority]} className="normal-case tracking-normal">
                 {PRIORITY_LABELS[currentPriority]}
               </Badge>
             ) : (
@@ -233,7 +240,7 @@ export function PriorityPicker({
                   data-checked={value === currentPriority}
                   onSelect={() => choose(value)}
                 >
-                  <Badge variant={PRIORITY_VARIANTS[value]}>{PRIORITY_LABELS[value]}</Badge>
+                  <Badge variant={PRIORITY_VARIANTS[value]} className="normal-case tracking-normal">{PRIORITY_LABELS[value]}</Badge>
                 </CommandItem>
               ))}
             </CommandGroup>
@@ -255,34 +262,27 @@ export function StatusPicker({
 }) {
   const [open, setOpen] = useState(false);
   const { submit, saving, failed } = useStatusUpdate(ticketId);
-  const terminal = TERMINAL_STATUSES.includes(currentStatus);
+  const statusOptions = allowedTicketStatuses(currentStatus);
 
   if (!isAdmin) {
-    if (terminal) {
-      return <Badge variant={STATUS_VARIANTS[currentStatus]}>{STATUS_LABELS[currentStatus]}</Badge>;
+    if (!statusOptions.includes("resolved")) {
+      return <StatusBadge status={currentStatus} />;
     }
     return (
       <div className="flex flex-wrap items-center gap-2">
+        <StatusBadge status={currentStatus} />
         <Button
           type="button"
           size="sm"
           variant="outline"
-          disabled={saving}
+          disabled={saving} aria-busy={saving} data-pause-ticket-refresh={saving ? "" : undefined}
           onClick={() => submit({ status: "resolved" })}
         >
           {saving ? <Spinner className="size-3.5" /> : <CheckCircle2 />}
-          Mark as completed
+          Resolve ticket
         </Button>
         <FailureMark failed={failed} />
       </div>
-    );
-  }
-
-  if (terminal) {
-    return (
-      <Badge variant={STATUS_VARIANTS[currentStatus]} title="Completed tickets cannot be reopened">
-        {STATUS_LABELS[currentStatus]}
-      </Badge>
     );
   }
 
@@ -299,11 +299,11 @@ export function StatusPicker({
             <button
               type="button"
               className={TRIGGER_CLASS}
-              disabled={saving}
+              disabled={saving} aria-busy={saving} data-pause-ticket-refresh={saving ? "" : undefined}
               aria-label={`Status ${STATUS_LABELS[currentStatus]}. Change.`}
             >
               {saving ? <Spinner className="size-3.5" /> : null}
-              <Badge variant={STATUS_VARIANTS[currentStatus]}>{STATUS_LABELS[currentStatus]}</Badge>
+              <StatusBadge status={currentStatus} />
               <FailureMark failed={failed} />
             </button>
           }
@@ -314,7 +314,7 @@ export function StatusPicker({
             <CommandList>
               <CommandEmpty>No match.</CommandEmpty>
               <CommandGroup>
-                {STATUS_OPTIONS.map((status) => (
+                {statusOptions.map((status) => (
                   <CommandItem
                     key={status}
                     value={status}
@@ -322,9 +322,9 @@ export function StatusPicker({
                     data-checked={status === currentStatus}
                     onSelect={() => choose(status)}
                   >
-                    <Badge variant={STATUS_VARIANTS[status]}>{STATUS_LABELS[status]}</Badge>
+                    <StatusBadge status={status} />
                     {status === "resolved" ? (
-                      <span className="ml-auto text-xs text-muted-foreground">Mark as completed</span>
+                      <span className="ml-auto text-xs text-muted-foreground">Resolve ticket</span>
                     ) : null}
                   </CommandItem>
                 ))}

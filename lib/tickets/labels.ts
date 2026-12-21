@@ -1,6 +1,6 @@
 import type { VariantProps } from "class-variance-authority";
 import type { badgeVariants } from "@/components/ui/badge";
-import { tickets } from "@/lib/db/schema";
+import type { tickets } from "@/lib/db/schema";
 
 export type TicketStatus = (typeof tickets.status.enumValues)[number];
 type TicketPriority = (typeof tickets.priority.enumValues)[number];
@@ -10,12 +10,12 @@ type BadgeVariant = VariantProps<typeof badgeVariants>["variant"];
 // apart on wording or colour.
 export const STATUS_LABELS: Record<TicketStatus, string> = {
   new: "New",
-  pending_review: "Pending Review",
+  pending_review: "Needs review",
   approved: "Approved",
   escalated: "Escalated",
   resolved: "Resolved",
-  waiting_on_customer: "Waiting on Customer",
-  triaged_out: "Triaged Out",
+  waiting_on_customer: "Waiting on customer",
+  triaged_out: "Triaged out",
 };
 
 export const STATUS_VARIANTS: Record<TicketStatus, BadgeVariant> = {
@@ -27,6 +27,13 @@ export const STATUS_VARIANTS: Record<TicketStatus, BadgeVariant> = {
   waiting_on_customer: "secondary",
   triaged_out: "outline",
 };
+
+export const CATEGORY_LABELS = {
+  billing: "Billing",
+  technical: "Technical",
+  general: "General",
+  other: "Other",
+} as const;
 
 export const PRIORITY_LABELS: Record<TicketPriority, string> = {
   low: "Low",
@@ -54,4 +61,4 @@ export const STATUS_DOT_COLORS: Record<TicketStatus, string> = {
   triaged_out: "bg-muted-foreground/50",
 };
 
-export const PRIORITIES = tickets.priority.enumValues;
+export const PRIORITIES = Object.keys(PRIORITY_LABELS) as TicketPriority[];

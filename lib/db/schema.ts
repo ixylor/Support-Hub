@@ -173,6 +173,8 @@ export const ticketMessages = pgTable("ticket_messages", {
   delivery: messageDeliveryEnum("delivery"),
   senderEmail: text("sender_email").notNull(),
   body: text("body").notNull(),
+  bodyHtml: text("body_html"),
+  workflowRequested: boolean("workflow_requested").notNull().default(false),
   providerMessageId: text("provider_message_id").notNull().unique(),
   messageIdHeader: text("message_id_header"),
   inReplyToHeader: text("in_reply_to_header"),
@@ -182,6 +184,39 @@ export const ticketMessages = pgTable("ticket_messages", {
   // cannot email the customer twice.
   approvalId: uuid("approval_id"),
 });
+
+export const workflowRunTriggerEnum = pgEnum("workflow_run_trigger", [
+  "new_ticket", "customer_reply", "manual", "retry",
+]);
+export const workflowRunStatusEnum = pgEnum("workflow_run_status", [
+  "queued", "running", "waiting_review", "completed", "failed",
+]);
+
+export const workflowRuns = pgTable("workflow_runs", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  ticketId: uuid("ticket_id").notNull().references(() => tickets.id, { onDelete: "cascade" }),
+  inboundMessageId: uuid("inbound_message_id").notNull().references(() => ticketMessages.id, { onDelete: "cascade" }),
+  trigger: workflowRunTriggerEnum("trigger").notNull(),
+  status: workflowRunStatusEnum("status").notNull().default("queued"),
+  jobId: uuid("job_id"),
+  error: text("error"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  startedAt: timestamp("started_at", { withTimezone: true }),
+  finishedAt: timestamp("finished_at", { withTimezone: true }),
+}, (table) => [
+  uniqueIndex("workflow_runs_ticket_inbound_idx").on(table.ticketId, table.inboundMessageId),
+  uniqueIndex("workflow_runs_one_active_per_ticket_idx").on(table.ticketId)
+    .where(sql`${table.status} in ('queued', 'running', 'waiting_review')`),
+]);
+
+export const ticketReplyRequests = pgTable("ticket_reply_requests", {
+  ticketId: uuid("ticket_id").notNull().references(() => tickets.id, { onDelete: "cascade" }),
+  key: text("key").notNull(),
+  result: jsonb("result").$type<
+    { body: string } | { pendingSince: number; token: string } |
+    { ok: true; messageId: string; delivery: "sent" | "drafted" }
+  >(),
+}, (table) => [uniqueIndex("ticket_reply_requests_ticket_key_idx").on(table.ticketId, table.key)]);
 
 export const attachments = pgTable("attachments", {
   id: uuid("id").primaryKey().defaultRandom(),
@@ -480,7 +515,9 @@ export const ticketSendAttempts = pgTable("ticket_send_attempts", {
   // No foreign key to ticket_approvals, matching ticket_messages.approvalId
   // above — kept a loosely-typed reference rather than an enforced one so a
   // unit test can exercise the claim without needing a real approval row.
-  approvalId: uuid("approval_id").notNull().unique(),
+  approvalId: uuid("approval_id").unique(),
+  idempotencyKey: uuid("idempotency_key"),
+  messageId: uuid("message_id"),
   status: sendAttemptStatusEnum("status").notNull().default("sending"),
   delivery: messageDeliveryEnum("delivery"),
   providerMessageId: text("provider_message_id"),
@@ -490,4 +527,7 @@ export const ticketSendAttempts = pgTable("ticket_send_attempts", {
   errorText: text("error_text"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   completedAt: timestamp("completed_at", { withTimezone: true }),
-});
+}, (table) => [
+  uniqueIndex("ticket_send_attempts_ticket_idempotency_idx").on(table.ticketId, table.idempotencyKey),
+  check("ticket_send_attempts_one_source", sql`num_nonnulls(${table.approvalId}, ${table.idempotencyKey}) = 1`),
+]);

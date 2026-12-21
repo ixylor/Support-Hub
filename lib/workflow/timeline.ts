@@ -1,4 +1,5 @@
 import { asc, eq, inArray } from "drizzle-orm";
+import { user } from "@/lib/auth/schema";
 import { db } from "@/lib/db/client";
 import { agents, kbChunks, kbEntries, llmLogs, ticketApprovals } from "@/lib/db/schema";
 
@@ -7,7 +8,8 @@ export interface TimelineEntry {
   at: Date;
   kind: "agent" | "approval";
   label: string;
-  status: "completed" | "pending" | "approved" | "rejected" | "superseded" | "auto_approved";
+  status: "completed" | "pending" | "approved" | "rejected" | "superseded" | "auto_approved" | "overridden" | "taken_over";
+  outcome?: string;
   detail: string;
 }
 
@@ -47,6 +49,31 @@ export async function getApprovalCitations(proposal: unknown): Promise<ApprovalC
   });
 }
 
+type Review = Pick<typeof ticketApprovals.$inferSelect, "status" | "decision" | "feedback" | "editedBody" | "autoApprovedReason">;
+
+export function reviewOutcome(review: Review, reviewer: string | null): Pick<TimelineEntry, "status" | "outcome" | "detail"> {
+  const by = reviewer ? ` by ${reviewer}` : "";
+  if (review.autoApprovedReason) {
+    return { status: "auto_approved", outcome: "Automatically approved", detail: "Approved by workflow settings." };
+  }
+  switch (review.decision) {
+    case "approve":
+      return { status: "approved", outcome: `Approved${by}`, detail: "" };
+    case "edit":
+      return { status: "approved", outcome: `Edited and approved${by}`, detail: review.editedBody ?? "" };
+    case "reject_feedback":
+      return { status: "rejected", outcome: review.feedback ? `Rejected: ${review.feedback}` : "Rejected", detail: reviewer ? `Reviewed by ${reviewer}` : "" };
+    case "override":
+      return { status: "overridden", outcome: `Overridden${by}`, detail: "" };
+    case "take_over":
+      return { status: "taken_over", outcome: `Taken over${by}`, detail: "" };
+    default:
+      return review.status === "pending"
+        ? { status: "pending", outcome: "Waiting for review", detail: "" }
+        : { status: "superseded", outcome: "Superseded", detail: "This review was replaced before a decision was recorded." };
+  }
+}
+
 export async function getRunTimeline(ticketId: string): Promise<TimelineEntry[]> {
   const [calls, approvals] = await Promise.all([
     db
@@ -55,15 +82,15 @@ export async function getRunTimeline(ticketId: string): Promise<TimelineEntry[]>
         at: llmLogs.createdAt,
         name: agents.name,
         response: llmLogs.response,
-        model: llmLogs.model,
       })
       .from(llmLogs)
       .leftJoin(agents, eq(agents.id, llmLogs.agentId))
       .where(eq(llmLogs.ticketId, ticketId))
       .orderBy(asc(llmLogs.createdAt)),
     db
-      .select()
+      .select({ approval: ticketApprovals, reviewer: user.name })
       .from(ticketApprovals)
+      .leftJoin(user, eq(user.id, ticketApprovals.decidedByUserId))
       .where(eq(ticketApprovals.ticketId, ticketId))
       .orderBy(asc(ticketApprovals.createdAt)),
   ]);
@@ -75,31 +102,14 @@ export async function getRunTimeline(ticketId: string): Promise<TimelineEntry[]>
       kind: "agent" as const,
       label: call.name ?? "Agent",
       status: "completed" as const,
-      detail: `${call.model}: ${call.response}`,
+      detail: call.response,
     })),
-    ...approvals.map((approval) => ({
+    ...approvals.map(({ approval, reviewer }) => ({
       id: approval.id,
       at: approval.decidedAt ?? approval.createdAt,
       kind: "approval" as const,
       label: approval.kind,
-      status:
-        approval.status === "pending"
-          ? ("pending" as const)
-          : approval.status === "superseded"
-            ? ("superseded" as const)
-            : approval.autoApprovedReason
-              ? ("auto_approved" as const)
-              : approval.decision === "reject_feedback"
-                ? ("rejected" as const)
-                : ("approved" as const),
-      detail:
-        approval.status === "pending"
-          ? "Waiting for a reviewer"
-          : approval.autoApprovedReason
-            ? `Auto-approved (${approval.autoApprovedReason})`
-            : approval.decision
-              ? `${approval.decision} by a reviewer`
-              : "Superseded by a newer customer reply",
+      ...reviewOutcome(approval, reviewer),
     })),
   ];
 

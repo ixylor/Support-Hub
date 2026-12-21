@@ -11,6 +11,7 @@ export interface ProviderMessage {
   senderEmail: string;
   subject: string;
   bodyText: string;
+  bodyHtml?: string | null;
   sentAt: Date;
   syncCursor?: string;
   attachments: AttachmentRef[];

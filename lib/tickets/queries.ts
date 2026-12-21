@@ -25,6 +25,7 @@ export type TicketListItem = {
   requesterEmail: string;
   status: (typeof tickets.status.enumValues)[number];
   priority: TicketPriority | null;
+  category: (typeof tickets.category.enumValues)[number] | null;
   assignee: TicketAssignee | null;
   lastMessageAt: Date;
   messageCount: number;
@@ -43,6 +44,7 @@ export type TicketMessageWithAttachments = {
   delivery: (typeof ticketMessages.$inferSelect)["delivery"];
   senderEmail: string;
   body: string;
+  bodyHtml: string | null;
   sentAt: Date;
   attachments: TicketAttachment[];
 };
@@ -54,6 +56,7 @@ export type TicketWithMessages = {
   requesterEmail: string;
   status: (typeof tickets.status.enumValues)[number];
   priority: TicketPriority | null;
+  category: (typeof tickets.category.enumValues)[number] | null;
   assignee: TicketAssignee | null;
   messages: TicketMessageWithAttachments[];
 };
@@ -110,6 +113,7 @@ export async function listTickets(
       requesterEmail: tickets.requesterEmail,
       status: tickets.status,
       priority: tickets.priority,
+      category: tickets.category,
       assigneeId: user.id,
       assigneeName: user.name,
       // A ticket with no messages has no max(sentAt) to fall back on, so use
@@ -157,6 +161,7 @@ export async function getTicketWithMessages(
       requesterEmail: tickets.requesterEmail,
       status: tickets.status,
       priority: tickets.priority,
+      category: tickets.category,
       assigneeId: user.id,
       assigneeName: user.name,
     })
@@ -172,7 +177,7 @@ export async function getTicketWithMessages(
     .select()
     .from(ticketMessages)
     .where(eq(ticketMessages.ticketId, ticketId))
-    .orderBy(asc(ticketMessages.sentAt));
+    .orderBy(asc(ticketMessages.sentAt), asc(ticketMessages.id));
 
   const messageIds = messages.map((message) => message.id);
   const attachmentRows = messageIds.length
@@ -207,6 +212,7 @@ export async function getTicketWithMessages(
     requesterEmail: ticket.requesterEmail,
     status: ticket.status,
     priority: ticket.priority,
+    category: ticket.category,
     assignee:
       ticket.assigneeId && ticket.assigneeName
         ? { id: ticket.assigneeId, name: ticket.assigneeName }
@@ -217,6 +223,7 @@ export async function getTicketWithMessages(
       delivery: message.delivery,
       senderEmail: message.senderEmail,
       body: message.body,
+      bodyHtml: message.bodyHtml,
       sentAt: message.sentAt,
       attachments: attachmentsByMessageId.get(message.id) ?? [],
     })),

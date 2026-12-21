@@ -1,116 +1,160 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { eq } from "drizzle-orm";
+import { db } from "@/lib/db/client";
+import { ticketApprovals, ticketMessages, ticketSendAttempts, tickets, workflowRuns } from "@/lib/db/schema";
+import { addInboundMessage, createTestTicket } from "@/lib/test-helpers/tickets";
+import { createTestUser } from "@/lib/test-helpers/users";
+import { workflowThreadId } from "@/lib/workflow/run-availability";
+import { POST as assign } from "../assign/route";
+import { POST as decide } from "../approvals/[approvalId]/route";
+import { PATCH } from "../route";
 import { POST } from "./route";
 
-const mocks = vi.hoisted(() => ({
-  getSession: vi.fn(),
-  getTicketWithMessages: vi.fn(),
-  runAgent: vi.fn(),
-  getMailTransport: vi.fn(),
-  select: vi.fn(),
-  insert: vi.fn(),
-}));
-
-vi.mock("@/lib/auth/server", () => ({
-  auth: { api: { getSession: mocks.getSession } },
-}));
-
-vi.mock("@/lib/tickets/queries", () => ({
-  getTicketWithMessages: mocks.getTicketWithMessages,
-}));
-
-vi.mock("@/lib/workflow/run-agent", () => ({
-  runAgent: mocks.runAgent,
-}));
-
-vi.mock("@/lib/ai/chat", () => ({ azureChatClient: vi.fn() }));
+const mocks = vi.hoisted(() => ({ getSession: vi.fn(), runAgent: vi.fn(), getMailTransport: vi.fn(), send: vi.fn() }));
+vi.mock("@/lib/auth/server", () => ({ auth: { api: { getSession: mocks.getSession } } }));
+vi.mock("@/lib/workflow/run-agent", () => ({ runAgent: mocks.runAgent }));
 vi.mock("@/lib/mail/transports", () => ({ getMailTransport: mocks.getMailTransport }));
-vi.mock("@/lib/db/client", () => ({ db: { select: mocks.select, insert: mocks.insert } }));
+vi.mock("@/lib/jobs/after-response", () => ({ drainAfterResponse: vi.fn() }));
 
-function context(ticketId = "ticket-1") {
-  return { params: Promise.resolve({ ticketId }) };
+let ticketId: string;
+let inboundId: string;
+const context = () => ({ params: Promise.resolve({ ticketId }) });
+function request(action: string, key?: string) {
+  return new Request("http://localhost/reply", {
+    method: "POST",
+    headers: key ? { "Idempotency-Key": key } : undefined,
+    body: JSON.stringify({ action, body: "Use the password reset link." }),
+  });
 }
 
-describe("POST /api/tickets/[ticketId]/reply", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    mocks.getSession.mockResolvedValue({ user: { id: "user-1", role: "agent" } });
-    mocks.getTicketWithMessages.mockResolvedValue({
-      id: "ticket-1",
-      subject: "Cannot sign in",
-      requesterEmail: "customer@example.test",
-      messages: [{ direction: "inbound", body: "I cannot sign in." }],
-    });
+async function review() {
+  const [run] = await db.insert(workflowRuns).values({
+    ticketId, inboundMessageId: inboundId, trigger: "manual", status: "waiting_review",
+  }).returning();
+  const [approval] = await db.insert(ticketApprovals).values({
+    ticketId, graphThreadId: workflowThreadId(ticketId, inboundId),
+    kind: "send_email", proposal: { body: "Draft" }, confidence: "0.9",
+  }).returning();
+  await db.update(tickets).set({ status: "pending_review" }).where(eq(tickets.id, ticketId));
+  return { run, approval };
+}
+
+describe("ticket replies and review ordering", () => {
+  beforeEach(async () => {
+    vi.resetAllMocks();
+    mocks.getSession.mockResolvedValue({ user: { id: await createTestUser(), role: "admin" } });
+    ticketId = await createTestTicket({});
+    inboundId = await addInboundMessage(ticketId, "I cannot sign in.", "<original@example.test>");
+    mocks.getMailTransport.mockResolvedValue({ send: mocks.send });
+  });
+  afterEach(async () => {
+    await db.delete(tickets).where(eq(tickets.id, ticketId));
   });
 
-  it("returns the structured manual writer body so the draft editor receives it", async () => {
-    mocks.runAgent.mockResolvedValue({ body: "Use the password reset link." });
+  it.each(["sent", "drafted"])("returns the same %s receipt to concurrent and repeated requests", async (delivery) => {
+    const key = crypto.randomUUID();
+    mocks.send.mockResolvedValue({ providerMessageId: crypto.randomUUID(), messageIdHeader: null, delivery });
+    const responses = await Promise.all([POST(request("send", key), context()), POST(request("send", key), context())]);
+    expect(responses.map((response) => response.status)).toEqual([200, 200]);
+    const [first, second] = await Promise.all(responses.map((response) => response.json()));
+    expect(second).toEqual(first);
+    const repeat = await POST(request("send", key), context());
+    expect(repeat.status).toBe(200);
+    expect(await repeat.json()).toEqual(first);
+    expect(first).toEqual({ ok: true, messageId: expect.any(String), delivery });
+    const [ticket] = await db.select().from(tickets).where(eq(tickets.id, ticketId));
+    expect(mocks.getMailTransport).toHaveBeenCalledExactlyOnceWith(ticket.mailboxConnectionId);
+    expect(mocks.send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      inReplyTo: "<original@example.test>", threadId: ticket.providerThreadId,
+    }));
+    const attempts = await db.select().from(ticketSendAttempts).where(eq(ticketSendAttempts.ticketId, ticketId));
+    expect(attempts).toHaveLength(1);
+    expect(attempts[0]).toMatchObject({ status: delivery, idempotencyKey: key, messageId: first.messageId });
+    const [message] = await db.select().from(ticketMessages).where(eq(ticketMessages.id, first.messageId));
+    expect(message).toMatchObject({ delivery, senderEmail: "support@example.test" });
+  });
 
-    const response = await POST(
-      new Request("http://localhost/api/tickets/ticket-1/reply", {
-        method: "POST",
-        body: JSON.stringify({ action: "draft" }),
-      }),
-      context()
-    );
+  it("requires an idempotency key, and retains the claim after an unknown delivery outcome", async () => {
+    expect((await POST(request("send"), context())).status).toBe(400);
+    const key = crypto.randomUUID();
+    mocks.send.mockRejectedValue(new Error("Mailbox timed out"));
+    expect((await POST(request("send", key), context())).status).toBe(502);
+    expect((await POST(request("send", key), context())).status).toBe(502);
+    expect(mocks.send).toHaveBeenCalledOnce();
+  });
 
-    expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ body: "Use the password reset link." });
-    expect(mocks.runAgent).toHaveBeenCalledWith(
-      expect.objectContaining({
+  it("supersedes the pending review before sending and refuses a later approval", async () => {
+    const { run, approval } = await review();
+    mocks.send.mockResolvedValue({ providerMessageId: crypto.randomUUID(), messageIdHeader: null, delivery: "sent" });
+    expect((await POST(request("send", crypto.randomUUID()), context())).status).toBe(200);
+    const [saved] = await db.select().from(workflowRuns).where(eq(workflowRuns.id, run.id));
+    expect(saved).toMatchObject({ status: "completed", error: "answered manually" });
+    const verdict = await decide(new Request("http://localhost/review", {
+      method: "POST", body: JSON.stringify({ decision: "approve" }),
+    }), { params: Promise.resolve({ ticketId, approvalId: approval.id }) });
+    expect(verdict.status).toBe(409);
+    expect(await verdict.json()).toMatchObject({ code: "approval_not_pending" });
+    expect(mocks.send).toHaveBeenCalledOnce();
+  });
+
+  it("blocks manual sending and drafting while the workflow is queued", async () => {
+    await db.insert(workflowRuns).values({ ticketId, inboundMessageId: inboundId, trigger: "manual" });
+    expect((await POST(request("send", crypto.randomUUID()), context())).status).toBe(409);
+    expect((await POST(request("draft"), context())).status).toBe(409);
+    expect(mocks.send).not.toHaveBeenCalled();
+    expect(mocks.runAgent).not.toHaveBeenCalled();
+  });
+
+  it("lets only one request generate a draft at a time", async () => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<{ body: string }>();
+    mocks.runAgent.mockImplementation(async () => {
+      entered.resolve();
+      return release.promise;
+    });
+    const first = POST(request("draft"), context());
+    try {
+      await entered.promise;
+      const second = await POST(request("draft"), context());
+      expect(second.status).toBe(409);
+      expect(await second.json()).toEqual({ error: "A draft is already being generated." });
+      expect(mocks.runAgent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
         key: "manual_writer",
-        schemaName: "manual_reply_draft",
-        schema: expect.objectContaining({
-          required: ["body"],
-          additionalProperties: false,
-        }),
-        userPrompt: expect.stringContaining("{\"body\":\"the complete email reply\"}"),
-      })
-    );
+        userPrompt: expect.stringContaining("Customer: I cannot sign in."),
+        schema: expect.objectContaining({ required: ["body"], additionalProperties: false }),
+      }));
+    } finally {
+      release.resolve({ body: "Use the password reset link." });
+      const response = await first;
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ body: "Use the password reset link." });
+    }
   });
 
-  it("does not return an empty draft when the structured response has no body", async () => {
+  it("does not return an empty draft when the result has no body", async () => {
     mocks.runAgent.mockResolvedValue({ response: "Use the password reset link." });
-
-    const response = await POST(
-      new Request("http://localhost/api/tickets/ticket-1/reply", {
-        method: "POST",
-        body: JSON.stringify({ action: "draft" }),
-      }),
-      context()
-    );
-
+    const response = await POST(request("draft"), context());
     expect(response.status).toBe(502);
-    expect(await response.json()).toEqual({
-      error: "The draft agent returned no email body. Try drafting again.",
-    });
+    expect(await response.json()).toEqual({ error: "The draft agent returned no email body. Try drafting again." });
   });
 
-  it.each(["sent", "drafted"])("records a %s reply from the mailbox that received the ticket", async (delivery) => {
-    const send = vi.fn().mockResolvedValue({ providerMessageId: "outlook-id", messageIdHeader: null, delivery });
-    mocks.getMailTransport.mockResolvedValue({ send });
-    mocks.select
-      .mockReturnValueOnce({ from: () => ({ innerJoin: () => ({ where: async () => [{
-        subject: "Cannot sign in",
-        requesterEmail: "customer@example.test",
-        providerThreadId: "thread",
-        mailboxConnectionId: "personal-mailbox-id",
-        mailboxAddress: "personal@example.test",
-      }] }) }) })
-      .mockReturnValueOnce({ from: () => ({ where: () => ({ orderBy: async () => [{
-        direction: "inbound", providerMessageId: "received", messageIdHeader: "<original@example.test>",
-      }] }) }) });
-    const values = vi.fn().mockReturnValue({ returning: async () => [{ id: "reply-id" }] });
-    mocks.insert.mockReturnValue({ values });
-
-    const response = await POST(new Request("http://localhost/api/tickets/ticket-1/reply", {
-      method: "POST", body: JSON.stringify({ body: "Use the password reset link." }),
+  it("resolves with a pending review, rejects disallowed transitions and allows reopening", async () => {
+    const { run, approval } = await review();
+    const change = (status: string) => PATCH(new Request("http://localhost/ticket", {
+      method: "PATCH", body: JSON.stringify({ status }),
     }), context());
 
-    expect(await response.json()).toEqual({ ok: true, messageId: "reply-id", delivery });
-    expect(mocks.getMailTransport).toHaveBeenCalledExactlyOnceWith("personal-mailbox-id");
-    expect(send).toHaveBeenCalledWith(expect.objectContaining({ replyToProviderMessageId: "received", threadId: "thread" }));
-    expect(values).toHaveBeenCalledWith(expect.objectContaining({
-      senderEmail: "personal@example.test", providerMessageId: "outlook-id", delivery,
-    }));
+    expect((await change("resolved")).status).toBe(200);
+    const [saved] = await db.select().from(workflowRuns).where(eq(workflowRuns.id, run.id));
+    const [retired] = await db.select().from(ticketApprovals).where(eq(ticketApprovals.id, approval.id));
+    expect(saved).toMatchObject({ status: "completed", error: "ticket closed" });
+    expect(retired.status).toBe("superseded");
+    const assignStatus = (status: string) => assign(new Request("http://localhost/assign", {
+      method: "POST", body: JSON.stringify({ status }),
+    }), context());
+    expect((await change("approved")).status).toBe(409);
+    expect((await assignStatus("approved")).status).toBe(409);
+    expect((await change("resolved")).status).toBe(409);
+    expect((await assignStatus("new")).status).toBe(200);
   });
 });

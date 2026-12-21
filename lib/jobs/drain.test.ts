@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   handleKbProcessJob: vi.fn(),
   handleWorkflowRunJob: vi.fn(),
   handleWorkflowResumeJob: vi.fn(),
+  handleWorkflowFailedJob: vi.fn(),
 }));
 vi.mock("./boss", () => ({ getBoss: async () => mocks }));
 vi.mock("./handlers", () => mocks);
@@ -40,19 +41,21 @@ describe("drainQueues", () => {
     expect(mocks.complete).toHaveBeenCalledWith(QUEUES.kbProcess, job.id);
   });
 
-  it("fails a rejected job for pg-boss retry and only fetches the three supported queues", async () => {
+  it("fails a rejected job for pg-boss retry and drains workflow failures along with other jobs", async () => {
     const run = { id: "run-job", data: { ticketId: "ticket", trigger: "manual" }, retryCount: 0, retryLimit: 3 };
     const resume = { id: "resume-job", data: { approvalId: "approval" }, retryCount: 0, retryLimit: 3 };
-    mocks.fetch.mockResolvedValueOnce([job]).mockResolvedValueOnce([run]).mockResolvedValueOnce([resume]);
+    const failed = { id: "failed-job", data: { runId: "failed-run", ticketId: "ticket" } };
+    mocks.fetch.mockResolvedValueOnce([job]).mockResolvedValueOnce([run]).mockResolvedValueOnce([resume]).mockResolvedValueOnce([failed]);
     mocks.handleKbProcessJob.mockRejectedValueOnce(new Error("Try again"));
     expect(await drainQueues({ deadlineMs: Date.now() + 10_000, supervise: true }))
-      .toEqual({ processed: 3, completed: 2, failed: 1 });
+      .toEqual({ processed: 4, completed: 3, failed: 1 });
     expect(mocks.fail).toHaveBeenCalledExactlyOnceWith(QUEUES.kbProcess, job.id, { message: "Try again" });
     expect(mocks.handleWorkflowRunJob).toHaveBeenCalledWith(run);
     expect(mocks.handleWorkflowResumeJob).toHaveBeenCalledWith(resume);
+    expect(mocks.handleWorkflowFailedJob).toHaveBeenCalledWith(failed);
     expect(new Set(mocks.fetch.mock.calls.map(([queue]) => queue))).toEqual(new Set([
-      QUEUES.kbProcess, QUEUES.workflowRun, QUEUES.workflowResume,
+      QUEUES.kbProcess, QUEUES.workflowRun, QUEUES.workflowResume, QUEUES.workflowFailed,
     ]));
-    expect(mocks.supervise.mock.calls.flat()).toEqual([QUEUES.kbProcess, QUEUES.workflowRun, QUEUES.workflowResume]);
+    expect(mocks.supervise.mock.calls.flat()).toEqual([QUEUES.kbProcess, QUEUES.workflowRun, QUEUES.workflowResume, QUEUES.workflowFailed]);
   });
 });

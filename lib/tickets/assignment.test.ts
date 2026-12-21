@@ -77,15 +77,16 @@ describe("assignTicket", () => {
   it("sets the assignee on the ticket and records the history row", async () => {
     const ticketId = await createTicket();
 
-    const result = await assignTicket({
+    const change = {
       ticketId,
       assigneeUserId: agentId,
-      priority: "high",
+      priority: "high" as const,
       remark: "Please take a look.",
       assignedByUserId: adminId,
-    });
+    };
 
-    expect(result).toEqual({ ok: true });
+    expect(await assignTicket(change)).toEqual({ ok: true });
+    expect(await assignTicket(change)).toEqual({ ok: true });
 
     const [ticket] = await db.select().from(tickets).where(eq(tickets.id, ticketId));
     expect(ticket.assignedToUserId).toBe(agentId);

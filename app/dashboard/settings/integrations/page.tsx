@@ -18,6 +18,11 @@ export default async function IntegrationsSettingsPage({
     redirect("/dashboard");
   }
 
+  const requestHeaders = await headers();
+  const forwardedProto = requestHeaders.get("x-forwarded-proto")?.split(",", 1)[0]?.trim();
+  const forwardedHost = requestHeaders.get("x-forwarded-host")?.split(",", 1)[0]?.trim();
+  const origin = `${forwardedProto || (requestHeaders.get("host")?.startsWith("localhost") ? "http" : "https")}://${forwardedHost || requestHeaders.get("host")}`;
+
   const [connections, configuredProviders, credentialHints] = await Promise.all([
     listMailboxConnections(),
     getConfiguredMailboxProviders(),
@@ -37,9 +42,9 @@ export default async function IntegrationsSettingsPage({
 
   return (
     <div className="max-w-2xl">
-      <h1 className="mb-4 text-xl font-semibold">Mailbox Integration</h1>
+      <h1 className="mb-4 text-xl font-semibold">Mailbox integration</h1>
       {callbackError ? <p role="alert" className="mb-4 break-words text-sm text-destructive">{callbackError}</p> : null}
-      <IntegrationsForm connections={mailboxRows} configuredProviders={configuredProviders} credentialHints={credentialHints} />
+      <IntegrationsForm connections={mailboxRows} configuredProviders={configuredProviders} credentialHints={credentialHints} origin={origin} />
     </div>
   );
 }

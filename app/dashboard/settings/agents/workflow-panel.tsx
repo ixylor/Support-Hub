@@ -49,7 +49,7 @@ export function WorkflowPanel({ initial }: { initial: WorkflowSettings }) {
           checked={settings.requireApproval}
           onCheckedChange={(checked) => setSettings({ ...settings, requireApproval: checked })}
         />
-        <Label htmlFor="requireApproval">Require a human to approve every decision</Label>
+        <Label htmlFor="requireApproval">Require a human to approve all workflow decisions</Label>
       </div>
 
       <div className="flex flex-col gap-2">
@@ -67,7 +67,7 @@ export function WorkflowPanel({ initial }: { initial: WorkflowSettings }) {
           }
         />
         <p className="text-sm text-muted-foreground">
-          Anything the system is less sure about than this still waits for a person.
+          Sending a reply always requires review. Other decisions below this confidence also wait for review.
         </p>
       </div>
 

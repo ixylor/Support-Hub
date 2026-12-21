@@ -24,6 +24,8 @@ const ORIGINAL_MESSAGE_SEPARATOR = /^-{3,}\s*Original Message\s*-{3,}$/i;
 // RFC 3676 signature delimiter: a line that is exactly "-- " (or "--").
 const SIGNATURE_DELIMITER = /^--\s?$/;
 
+const MOBILE_SIGNATURE = /^(?:Get Outlook for (?:Android|iOS)|Sent from my (?:iPhone|iPad|Android)|Sent from Outlook for .+|Sent from Mail for Windows)$/i;
+
 const HEADER_FROM = /^From:\s*.+/i;
 const HEADER_SENT_OR_DATE = /^(Sent|Date):\s*.+/i;
 const HEADER_TO = /^To:\s*.+/i;
@@ -54,6 +56,7 @@ function isCutLine(lines: string[], index: number): boolean {
     ATTRIBUTION_LINE.test(trimmed) ||
     ORIGINAL_MESSAGE_SEPARATOR.test(trimmed) ||
     SIGNATURE_DELIMITER.test(trimmed) ||
+    MOBILE_SIGNATURE.test(trimmed) ||
     isHeaderBlockStart(lines, index)
   );
 }
@@ -69,6 +72,18 @@ function isCutLine(lines: string[], index: number): boolean {
  */
 export function splitQuotedContent(body: string): QuoteSplitResult {
   const lines = body.split(/\r\n|\r|\n/);
+  if (lines.length === 1) {
+    // Older imports flattened paragraph and header boundaries.
+    const candidates = /\s(?=(?:Get Outlook for |Sent from my |-+\s*Original Message|From:\s|On\s+(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)))/gi;
+    const boundary = /^(?:Get Outlook for (?:Android|iOS)\b|Sent from my (?:iPhone|iPad|Android)\b|-{3,}\s*Original Message\s*-{3,}|From:\s+\S.*?\b(?:Sent|Date):\s+.+?\b(?:To|Subject):\s+\S|On\s+(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\w*[,\s].+?\bwrote:)/i;
+    for (const { index } of body.matchAll(candidates)) {
+      // Flattened headers fit inside a short window, even on a very long email.
+      if (index > 0 && boundary.test(body.slice(index + 1, index + 1_500))) {
+        const visible = body.slice(0, index).trimEnd();
+        if (visible) return { visible, quoted: body.slice(index).trimStart() };
+      }
+    }
+  }
 
   let cutIndex = -1;
   for (let i = 0; i < lines.length; i++) {

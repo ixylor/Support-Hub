@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth/server";
 import { assignTicket } from "@/lib/tickets/assignment";
+import type { TicketStatus } from "@/lib/tickets/labels";
 import { tickets } from "@/lib/db/schema";
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -40,9 +41,10 @@ export async function POST(
     return badRequest("Request body must be valid JSON.");
   }
 
-  const { assigneeUserId, priority, remark } = (body ?? {}) as {
+  const { assigneeUserId, priority, status, remark } = (body ?? {}) as {
     assigneeUserId?: unknown;
     priority?: unknown;
+    status?: unknown;
     remark?: unknown;
   };
 
@@ -54,8 +56,8 @@ export async function POST(
     }
   }
 
-  if (assigneeUserId === undefined && priority === undefined) {
-    return badRequest("Provide assigneeUserId, priority, or both.");
+  if (assigneeUserId === undefined && priority === undefined && status === undefined) {
+    return badRequest("Provide an assignee, priority, or status.");
   }
 
   // Absent means "leave the current priority alone"; an explicit null
@@ -64,6 +66,10 @@ export async function POST(
     if (typeof priority !== "string" || !PRIORITIES.includes(priority as Priority)) {
       return badRequest(`priority must be one of: ${PRIORITIES.join(", ")}`);
     }
+  }
+
+  if (status !== undefined && !tickets.status.enumValues.includes(status as TicketStatus)) {
+    return badRequest("Invalid ticket status.");
   }
 
   if (remark !== undefined && remark !== null && typeof remark !== "string") {
@@ -79,6 +85,7 @@ export async function POST(
       ? {}
       : { assigneeUserId: assigneeUserId as string | null }),
     ...(priority === undefined ? {} : { priority: priority as Priority | null }),
+    ...(status === undefined ? {} : { status: status as TicketStatus }),
     remark: typeof remark === "string" ? remark : null,
     assignedByUserId: session.user.id,
   });
@@ -86,6 +93,9 @@ export async function POST(
   if (!result.ok) {
     if (result.error === "ticket_not_found") {
       return NextResponse.json({ error: "Not found" }, { status: 404 });
+    }
+    if (result.error === "status_conflict") {
+      return NextResponse.json({ error: result.message }, { status: 409 });
     }
     return badRequest("That user does not exist.");
   }

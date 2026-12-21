@@ -1,6 +1,7 @@
 import { and, eq } from "drizzle-orm";
 import { db } from "@/lib/db/client";
-import { ticketApprovals, tickets } from "@/lib/db/schema";
+import { ticketApprovals, tickets, workflowRuns } from "@/lib/db/schema";
+import { lockTicket, type TicketTransaction } from "@/lib/tickets/locks";
 import { getWorkflowSettings } from "./settings";
 
 export type ApprovalKind = "send_email" | "triage_out" | "escalate" | "close";
@@ -30,6 +31,7 @@ export interface PendingApproval {
 
 export interface ApprovalForTicket {
   id: string;
+  kind: ApprovalKind;
   status: "pending" | "decided" | "superseded";
   decision: ApprovalDecision | null;
   editedBody: string | null;
@@ -95,7 +97,7 @@ export async function createApproval(input: {
 }): Promise<{ id: string; autoApproved: Verdict | null }> {
   const settings = await getWorkflowSettings();
   const autoApprove =
-    !settings.requireApproval && input.confidence >= settings.autoSendMinConfidence;
+    input.kind !== "send_email" && !settings.requireApproval && input.confidence >= settings.autoSendMinConfidence;
 
   let row: { id: string };
   try {
@@ -117,6 +119,11 @@ export async function createApproval(input: {
       .returning({ id: ticketApprovals.id });
   } catch (error) {
     if (isPendingPerThreadViolation(error)) {
+      const [pending] = await db.select({ id: ticketApprovals.id }).from(ticketApprovals).where(and(
+        eq(ticketApprovals.graphThreadId, input.graphThreadId), eq(ticketApprovals.kind, input.kind),
+        eq(ticketApprovals.status, "pending"),
+      ));
+      if (pending) return { id: pending.id, autoApproved: null };
       throw new ApprovalAlreadyPendingError(input.graphThreadId);
     }
     throw error;
@@ -157,6 +164,7 @@ export async function getApprovalForTicket(
   const [row] = await db
     .select({
       id: ticketApprovals.id,
+      kind: ticketApprovals.kind,
       status: ticketApprovals.status,
       decision: ticketApprovals.decision,
       editedBody: ticketApprovals.editedBody,
@@ -173,11 +181,12 @@ export async function getApprovalForTicket(
 export async function decideApproval(
   approvalId: string,
   verdict: Verdict,
-  decidedByUserId: string
+  decidedByUserId: string,
+  writer: Pick<typeof db, "update"> = db
 ): Promise<void> {
   // Conditioning the UPDATE on status = 'pending' makes the double-decide
   // check atomic: two reviewers clicking at once, only one row is affected.
-  const updated = await db
+  const updated = await writer
     .update(ticketApprovals)
     .set({
       status: "decided",
@@ -201,9 +210,25 @@ export async function decideApproval(
  * Once the customer writes again it is stale, so it is retired rather than
  * offered to a reviewer who would be approving an answer to an old message.
  */
-export async function supersedePendingApprovals(ticketId: string): Promise<void> {
-  await db
-    .update(ticketApprovals)
-    .set({ status: "superseded" })
-    .where(and(eq(ticketApprovals.ticketId, ticketId), eq(ticketApprovals.status, "pending")));
+export async function supersedePendingApprovals(
+  ticketId: string,
+  reason = "customer replied",
+  transaction?: TicketTransaction,
+): Promise<boolean> {
+  const supersede = async (tx: TicketTransaction) => {
+    const retired = await tx.update(ticketApprovals).set({ status: "superseded" }).where(and(
+      eq(ticketApprovals.ticketId, ticketId), eq(ticketApprovals.status, "pending"),
+    )).returning({ id: ticketApprovals.id });
+
+    if (!retired.length) return false;
+    await tx.update(workflowRuns).set({ status: "completed", error: reason, finishedAt: new Date() }).where(and(
+      eq(workflowRuns.ticketId, ticketId), eq(workflowRuns.status, "waiting_review"),
+    ));
+    return true;
+  };
+  if (transaction) return supersede(transaction);
+  return db.transaction(async (tx) => {
+    await lockTicket(tx, ticketId);
+    return supersede(tx);
+  });
 }

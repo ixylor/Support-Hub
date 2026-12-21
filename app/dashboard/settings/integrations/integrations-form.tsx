@@ -6,6 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Spinner } from "@/components/ui/spinner";
 import type { MailboxConnection, MailboxProvider } from "@/lib/mailbox/connection";
 import type { ConfiguredMailboxProviders, MailboxCredentialHints } from "@/lib/mailbox/oauth-credentials";
 
@@ -43,10 +44,12 @@ export function IntegrationsForm({
   connections,
   configuredProviders,
   credentialHints,
+  origin,
 }: {
   connections: MailboxRow[];
   configuredProviders: ConfiguredMailboxProviders;
   credentialHints: MailboxCredentialHints;
+  origin: string;
 }) {
   const router = useRouter();
   const [provider, setProvider] = useState<MailboxProvider>("microsoft");
@@ -58,13 +61,14 @@ export function IntegrationsForm({
   const [pending, setPending] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const redirectUri = `${typeof window === "undefined" ? "https://your-app-host" : window.location.origin}/api/integrations/mailbox/callback`;
+  const redirectUri = `${origin}/api/integrations/mailbox/callback`;
   const hasMicrosoftSignIn = connections.some((connection) =>
     connection.provider === "microsoft" && connection.authMode === "delegated" &&
     connection.status === "active" && !connection.delegatedVia
   );
 
   async function perform(action: string, run: () => Promise<void>) {
+    if (pending) return;
     setPending(action);
     setError(null);
     setSaved(false);
@@ -108,14 +112,14 @@ export function IntegrationsForm({
   }
 
   function disconnect(connectionId: string) {
-    void perform(connectionId, async () => {
+    void perform(`disconnect:${connectionId}`, async () => {
       await submit("/api/integrations/mailbox/disconnect", { connectionId });
       refreshMailboxList();
     });
   }
 
   function changeSendMode(connectionId: string, sendMode: MailboxRow["sendMode"]) {
-    void perform(connectionId, async () => {
+    void perform(`mode:${connectionId}`, async () => {
       await submit(`/api/integrations/mailbox/${connectionId}`, { sendMode }, "PATCH");
       refreshMailboxList();
     });
@@ -131,23 +135,26 @@ export function IntegrationsForm({
                 <p className="break-all font-medium">{connection.mailboxAddress}</p>
                 <div className="flex flex-wrap items-center gap-2 text-muted-foreground">
                   {PROVIDER_LABELS[connection.provider]}
-                  <Badge variant={connection.status === "error" ? "destructive" : "outline"}>{connection.status}</Badge>
+                  <Badge variant={connection.status === "error" ? "destructive" : "outline"}>{connection.status === "active" ? "Active" : connection.status === "error" ? "Error" : "Disconnected"}</Badge>
                 </div>
                 <p className="break-all text-muted-foreground">
                   {connection.authMode === "application" ? "App access" : `Signed in as ${connection.delegatedVia ?? connection.mailboxAddress}`}
                 </p>
+                {connection.provider === "google" ? <p className="text-muted-foreground">Replies are sent directly.</p> : (
                 <label className="flex items-center gap-2">
                   Replies
                   <select
                     className="rounded-md border bg-background px-2 py-1"
                     value={connection.sendMode}
-                    disabled={pending !== null || connection.provider === "google"}
+                    disabled={pending !== null}
                     onChange={(event) => changeSendMode(connection.id, event.target.value as MailboxRow["sendMode"])}
                   >
                     <option value="send">Send</option>
-                    {connection.provider === "microsoft" ? <option value="draft">Save as draft</option> : null}
+                    <option value="draft">Save draft in Outlook</option>
                   </select>
+                  {pending === `mode:${connection.id}` ? <Spinner /> : null}
                 </label>
+                )}
                 <p className="text-muted-foreground">
                   {connection.lastPolledAt
                     ? <>Last checked <time dateTime={connection.lastPolledAt.toISOString()}>{checkTimeFormat.format(connection.lastPolledAt)} UTC</time></>
@@ -164,7 +171,7 @@ export function IntegrationsForm({
                 ) : null}
                 {connection.status !== "disconnected" ? (
                   <Button variant="outline" size="sm" disabled={pending !== null} onClick={() => disconnect(connection.id)}>
-                    Disconnect
+                    {pending === `disconnect:${connection.id}` ? <Spinner /> : null} Disconnect
                   </Button>
                 ) : null}
               </div>
@@ -206,7 +213,7 @@ export function IntegrationsForm({
               <li>Save the client ID and secret below.</li>
             </ol>
             <p className="mt-3 text-muted-foreground">OAuth redirect URI</p>
-            <code suppressHydrationWarning className="mt-1 block break-all text-foreground">{redirectUri}</code>
+            <code className="mt-1 block break-all text-foreground">{redirectUri}</code>
           </>
         ) : (
           <>
@@ -222,7 +229,7 @@ export function IntegrationsForm({
               verification and may require a security assessment.
             </p>
             <p className="mt-3 text-muted-foreground">OAuth redirect URI</p>
-            <code suppressHydrationWarning className="mt-1 block break-all text-foreground">{redirectUri}</code>
+            <code className="mt-1 block break-all text-foreground">{redirectUri}</code>
           </>
         )}
       </div>
@@ -246,7 +253,7 @@ export function IntegrationsForm({
           {configured[provider] ? <p className="text-muted-foreground">Leave blank to keep the current value.</p> : null}
         </div>
         <div className="flex items-center gap-3">
-          <Button type="submit" disabled={pending !== null}>{pending === "save" ? "Saving…" : "Save credentials"}</Button>
+          <Button type="submit" disabled={pending !== null}>{pending === "save" ? <Spinner /> : null} Save credentials</Button>
           {saved ? <span role="status" className="text-sm text-muted-foreground">Saved.</span> : null}
         </div>
       </form>
@@ -265,8 +272,9 @@ export function IntegrationsForm({
               <Label htmlFor="shared-mailbox-address">Shared mailbox email address</Label>
               <Input id="shared-mailbox-address" name="mailboxAddress" type="email" required maxLength={254} />
               <Button type="submit" variant="outline" disabled={!hasMicrosoftSignIn || pending !== null}>
-                {pending === "delegated" ? "Verifying access…" : "Add shared mailbox"}
+                {pending === "delegated" ? <Spinner /> : null} Add shared mailbox
               </Button>
+              {!hasMicrosoftSignIn ? <p className="text-xs text-muted-foreground">Sign in with Microsoft before adding a shared mailbox.</p> : null}
             </form>
           </section>
           <section className="space-y-3 border-t pt-4">
@@ -279,8 +287,9 @@ export function IntegrationsForm({
               <Label htmlFor="mailbox-address">Mailbox email address</Label>
               <Input id="mailbox-address" name="mailboxAddress" type="email" required maxLength={254} />
               <Button type="submit" variant="outline" disabled={!configured.microsoftApplication || pending !== null}>
-                {pending === "application" ? "Verifying access…" : "Add app access mailbox"}
+                {pending === "application" ? <Spinner /> : null} Add app access mailbox
               </Button>
+              {!configured.microsoftApplication ? <p className="text-xs text-muted-foreground">Save Microsoft credentials with a tenant ID first.</p> : null}
             </form>
           </section>
         </>

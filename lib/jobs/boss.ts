@@ -1,4 +1,4 @@
-import { PgBoss } from "pg-boss";
+import { PgBoss, type Db as QueueDatabase } from "pg-boss";
 import { JobPayloads, QUEUES, QueueName, RETRY_OPTIONS } from "./queues";
 
 export { QUEUES } from "./queues";
@@ -43,10 +43,14 @@ export async function getBoss(): Promise<PgBoss> {
 
 export async function enqueue<K extends QueueName>(
   queue: K,
-  payload: JobPayloads[K]
+  payload: JobPayloads[K],
+  database?: QueueDatabase,
+  identity?: { singletonKey: string; id: string }
 ): Promise<void> {
   const boss = await getBoss();
-  await boss.send(queue, payload, RETRY_OPTIONS);
+  const deadLetter = queue === QUEUES.workflowRun || queue === QUEUES.workflowResume ? QUEUES.workflowFailed : undefined;
+  const jobId = await boss.send(queue, payload, { ...RETRY_OPTIONS, ...identity, deadLetter, db: database });
+  if (!jobId && !identity) throw new Error(`Could not queue ${queue}.`);
 }
 
 export async function stopBoss(): Promise<void> {

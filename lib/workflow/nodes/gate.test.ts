@@ -62,7 +62,7 @@ describe("gate", () => {
       expect(rows[0].id).toBe(patch.pendingApproval?.id);
     });
 
-    it("auto-approves above the confidence floor when approval is disabled", async () => {
+    it("still waits for a reply review above the confidence floor when approval is disabled", async () => {
       await db.update(workflowSettings).set({ requireApproval: false });
 
       const patch = await beginApproval({
@@ -72,7 +72,7 @@ describe("gate", () => {
         confidence: 0.95,
       });
 
-      expect(patch.pendingApproval?.autoApproved?.decision).toBe("approve");
+      expect(patch.pendingApproval?.autoApproved).toBeNull();
     });
   });
 

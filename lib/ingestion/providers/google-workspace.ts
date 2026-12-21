@@ -1,3 +1,4 @@
+import { decodeHtmlEntities, htmlToText, normalizeMailText } from "@/lib/mail/html-to-text";
 import { MailboxAccessError, MailboxRequestError } from "@/lib/mailbox/errors";
 import type { AttachmentRef, DelegatedMailProvider, OAuthTokens, ProviderMessage } from "../provider";
 
@@ -86,17 +87,17 @@ async function refreshAccessToken(
 interface GmailPart {
   mimeType: string;
   filename?: string;
-  body: { data?: string; attachmentId?: string; size?: number };
+  body?: { data?: string; attachmentId?: string; size?: number };
   parts?: GmailPart[];
 }
 
-function findTextPart(parts: GmailPart[]): GmailPart | null {
+function findBodyPart(parts: GmailPart[], mimeType: string): GmailPart | null {
   for (const part of parts) {
-    if (part.mimeType === "text/plain" && part.body.data) {
+    if (part.mimeType === mimeType && !part.filename && (part.body?.data || part.body?.attachmentId)) {
       return part;
     }
     if (part.parts) {
-      const nested = findTextPart(part.parts);
+      const nested = findBodyPart(part.parts, mimeType);
       if (nested) return nested;
     }
   }
@@ -106,7 +107,7 @@ function findTextPart(parts: GmailPart[]): GmailPart | null {
 function collectAttachments(parts: GmailPart[]): AttachmentRef[] {
   const attachments: AttachmentRef[] = [];
   for (const part of parts) {
-    if (part.filename && part.body.attachmentId) {
+    if (part.filename && part.body?.attachmentId) {
       attachments.push({
         id: part.body.attachmentId,
         filename: part.filename,
@@ -145,6 +146,19 @@ async function gmailPollError(response: Response, operation: string): Promise<Er
   return new MailboxRequestError(message, response.status);
 }
 
+async function readBodyPart(
+  part: GmailPart | null, accessToken: string, messageId: string, signal?: AbortSignal
+): Promise<string | null> {
+  if (part?.body?.data) return Buffer.from(part.body.data, "base64url").toString("utf8");
+  if (!part?.body?.attachmentId) return null;
+
+  const path = `messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(part.body.attachmentId)}`;
+  const response = await fetch(`${GMAIL_BASE}/${path}`, { headers: { Authorization: `Bearer ${accessToken}` }, signal });
+  if (!response.ok) throw await gmailPollError(response, "message body fetch");
+  const { data } = await response.json() as { data: string };
+  return Buffer.from(data, "base64url").toString("utf8");
+}
+
 async function fetchFullMessage(accessToken: string, id: string, signal?: AbortSignal): Promise<ProviderMessage> {
   const response = await fetch(`${GMAIL_BASE}/messages/${encodeURIComponent(id)}?format=full`, {
     headers: { Authorization: `Bearer ${accessToken}` },
@@ -158,14 +172,18 @@ async function fetchFullMessage(accessToken: string, id: string, signal?: AbortS
     threadId: string;
     internalDate: string;
     snippet: string;
-    payload: { headers: Array<{ name: string; value: string }>; parts?: GmailPart[] };
+    payload: GmailPart & { headers: Array<{ name: string; value: string }> };
   };
 
   const parts = data.payload.parts ?? [];
-  const textPart = findTextPart(parts);
-  const bodyText = textPart?.body.data
-    ? Buffer.from(textPart.body.data, "base64url").toString("utf8")
-    : data.snippet;
+  const textPart = findBodyPart([data.payload], "text/plain");
+  const htmlPart = findBodyPart([data.payload], "text/html");
+  const [text, bodyHtml] = await Promise.all([
+    readBodyPart(textPart, accessToken, data.id, signal),
+    readBodyPart(htmlPart, accessToken, data.id, signal),
+  ]);
+  const bodyText = text !== null ? normalizeMailText(text)
+    : bodyHtml ? htmlToText(bodyHtml) : decodeHtmlEntities(data.snippet ?? "");
 
   return {
     providerMessageId: data.id,
@@ -173,6 +191,7 @@ async function fetchFullMessage(accessToken: string, id: string, signal?: AbortS
     senderEmail: extractEmailAddress(headerValue(data.payload.headers, "From")),
     subject: headerValue(data.payload.headers, "Subject"),
     bodyText,
+    bodyHtml,
     sentAt: new Date(Number(data.internalDate)),
     attachments: collectAttachments(parts),
     messageIdHeader: headerValue(data.payload.headers, "Message-ID") || null,

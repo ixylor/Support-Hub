@@ -10,7 +10,10 @@ export function LiveTicketRefresh() {
 
   useEffect(() => {
     const refreshWhenVisible = () => {
-      if (document.visibilityState === "visible") router.refresh();
+      const editing = document.querySelector(
+        '[data-pause-ticket-refresh], [data-slot="popover-content"][data-open], [data-slot="dialog-content"][data-open], [data-slot="alert-dialog-content"][data-open], [data-slot="select-content"][data-open]'
+      );
+      if (document.visibilityState === "visible" && !editing) router.refresh();
     };
 
     const interval = window.setInterval(refreshWhenVisible, REFRESH_INTERVAL_MS);

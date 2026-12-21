@@ -44,13 +44,13 @@ describe("approval gate", () => {
     expect(ticket.status).toBe("pending_review");
   });
 
-  it("auto-approves above the floor when approval is off", async () => {
+  it("auto-approves a non-send decision above the floor when approval is off", async () => {
     await db.update(workflowSettings).set({ requireApproval: false });
 
     const result = await createApproval({
       ticketId,
       graphThreadId: "t1",
-      kind: "send_email",
+      kind: "escalate",
       proposal,
       confidence: 0.9,
     });

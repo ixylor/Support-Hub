@@ -1,8 +1,10 @@
 import { NextResponse } from "next/server";
 import { eq } from "drizzle-orm";
 import { auth } from "@/lib/auth/server";
-import { db } from "@/lib/db/client";
+import { lockDb } from "@/lib/db/client";
 import { tickets } from "@/lib/db/schema";
+import { lockReplyDelivery } from "@/lib/tickets/locks";
+import { prepareStatusChange } from "@/lib/tickets/change-status";
 import { deleteTicket } from "@/lib/tickets/lifecycle";
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -39,7 +41,8 @@ export async function PATCH(
 
   const viewer = session.user as { id: string; role?: string };
   const isAdmin = viewer.role === "admin";
-  const result = await db.transaction(async (tx) => {
+  const result = await lockDb.transaction(async (tx) => {
+    await lockReplyDelivery(tx, ticketId);
     const [ticket] = await tx
       .select({ status: tickets.status, assignedToUserId: tickets.assignedToUserId })
       .from(tickets)
@@ -51,12 +54,12 @@ export async function PATCH(
     if (!isAdmin && ticket.assignedToUserId !== viewer.id) {
       return { ok: false as const, reason: "forbidden" as const };
     }
-    if (ticket.status === "resolved" || ticket.status === "triaged_out") {
-      return { ok: false as const, reason: "terminal" as const };
-    }
     if (!isAdmin && status !== "resolved") {
       return { ok: false as const, reason: "agent_restricted" as const };
     }
+
+    const conflict = await prepareStatusChange(tx, ticketId, ticket.status, status as TicketStatus);
+    if (conflict) return { ok: false as const, reason: "conflict" as const, error: conflict };
 
     await tx.update(tickets).set({ status: status as TicketStatus }).where(eq(tickets.id, ticketId));
     return { ok: true as const };
@@ -72,7 +75,7 @@ export async function PATCH(
     return NextResponse.json({ error: "Agents can only mark assigned tickets as completed." }, { status: 403 });
   }
   if (!result.ok) {
-    return NextResponse.json({ error: "Completed tickets cannot be reopened or changed." }, { status: 409 });
+    return NextResponse.json({ error: result.error }, { status: 409 });
   }
 
   return NextResponse.json({ ok: true });

@@ -13,21 +13,26 @@ export function DeleteTicket({ ticketId, compact = false }: { ticketId: string; 
   const [error, setError] = useState<string | null>(null);
 
   async function remove() {
+    if (busy) return;
     setBusy(true);
     setError(null);
-    const response = await fetch(`/api/tickets/${ticketId}`, { method: "DELETE" });
-    if (!response.ok) {
-      const payload = (await response.json().catch(() => null)) as { error?: string } | null;
-      setError(payload?.error ?? "Could not delete ticket.");
+    try {
+      const response = await fetch(`/api/tickets/${ticketId}`, { method: "DELETE" });
+      if (!response.ok) {
+        const payload = (await response.json().catch(() => null)) as { error?: string } | null;
+        throw new Error(payload?.error ?? "Could not delete ticket.");
+      }
+      if (compact) router.refresh();
+      else router.replace("/dashboard/tickets");
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "Could not delete ticket.");
       setBusy(false);
-      return;
     }
-    router.replace("/dashboard/tickets");
   }
 
   return (
     <div className="flex flex-col items-end gap-1">
-      <AlertDialog>
+      <AlertDialog onOpenChange={(open, event) => { if (!open && busy) event.cancel(); }}>
         <AlertDialogTrigger
           render={
             <Button
@@ -41,21 +46,21 @@ export function DeleteTicket({ ticketId, compact = false }: { ticketId: string; 
           <Trash2 />
           <span>{busy ? "Deleting…" : compact ? "Delete" : "Delete permanently"}</span>
         </AlertDialogTrigger>
-        <AlertDialogContent>
+        <AlertDialogContent data-pause-ticket-refresh="">
           <AlertDialogHeader>
             <AlertDialogTitle>Delete ticket permanently?</AlertDialogTitle>
             <AlertDialogDescription>This removes the conversation, workflow history, and approval records. It cannot be undone or reopened.</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction variant="destructive" onClick={remove} disabled={busy} aria-busy={busy}>
+            <AlertDialogCancel className="normal-case tracking-normal" disabled={busy}>Cancel</AlertDialogCancel>
+            <AlertDialogAction className="normal-case tracking-normal" variant="destructive" onClick={remove} disabled={busy} aria-busy={busy}>
               {busy ? <Spinner /> : null}
               {busy ? "Deleting…" : "Delete permanently"}
             </AlertDialogAction>
           </AlertDialogFooter>
+          {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
         </AlertDialogContent>
       </AlertDialog>
-      {error ? <span className="text-xs text-destructive">{error}</span> : null}
     </div>
   );
 }

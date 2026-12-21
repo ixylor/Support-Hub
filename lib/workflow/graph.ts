@@ -1,5 +1,5 @@
 import { END, START, StateGraph } from "@langchain/langgraph";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { tickets } from "@/lib/db/schema";
 import type { ChatClient } from "@/lib/ai/chat";
@@ -7,7 +7,7 @@ import type { MailTransport } from "@/lib/mail/transport";
 import { drafterNode, infoRequesterNode, routeNode, triageNode } from "./nodes/agents";
 import { loadContextNode, retrieveKbNode } from "./nodes/context";
 import { awaitApproval, beginApproval } from "./nodes/gate";
-import { TicketMailboxNotFoundError, sendNode } from "./nodes/send";
+import { SendFailedError, TicketMailboxNotFoundError, sendNode } from "./nodes/send";
 import {
   MAX_DRAFT_ATTEMPTS,
   MAX_INFO_ROUNDS,
@@ -26,6 +26,16 @@ async function setTicketStatus(
   status: "escalated" | "resolved" | "waiting_on_customer" | "triaged_out"
 ): Promise<void> {
   await db.update(tickets).set({ status }).where(eq(tickets.id, ticketId));
+}
+
+async function saveTriageResult(ticketId: string, triage: WorkflowState["triage"]): Promise<void> {
+  if (!triage) throw new Error("Triage node returned no result.");
+
+  await db.update(tickets).set({
+    category: triage.category,
+    confidenceScore: String(triage.confidence),
+    priority: sql`coalesce(${tickets.priority}, ${triage.priority}::ticket_priority)`,
+  }).where(eq(tickets.id, ticketId));
 }
 
 // Reads the verdict awaitApproval just resolved. awaitApproval always sets
@@ -47,6 +57,10 @@ export function buildWorkflowGraph(deps: WorkflowDeps) {
     // refuses a node name that collides with a state channel name, and
     // "triage" and "route" are both fields on WorkflowState.
     .addNode("run_triage", (state: WorkflowState) => triageNode(state, deps.chat))
+    .addNode("save_triage", async (state: WorkflowState) => {
+      await saveTriageResult(state.ticketId, state.triage);
+      return {};
+    })
     .addNode("retrieve_kb", retrieveKbNode)
     .addNode("run_route", (state: WorkflowState) => routeNode(state, deps.chat))
     .addNode("drafter", (state: WorkflowState) => drafterNode(state, deps.chat))
@@ -128,6 +142,10 @@ export function buildWorkflowGraph(deps: WorkflowDeps) {
       })
     )
     .addNode("gate_send_await", async (state: WorkflowState) => {
+      if (state.pendingApproval?.autoApproved) {
+        await setTicketStatus(state.ticketId, "escalated");
+        return { pendingApproval: null, outbound: null, endReason: "A reply requires review." };
+      }
       const patch = await awaitApproval(state);
       const verdict = requireVerdict(patch);
 
@@ -148,7 +166,7 @@ export function buildWorkflowGraph(deps: WorkflowDeps) {
           ));
           return { ...patch, endReason: "draft saved in Outlook", outbound: null, feedback: null };
         }
-        if (!delivery) return { ...patch, outbound: null, feedback: null };
+        if (!delivery) throw new SendFailedError(state.ticketId, "The mailbox did not confirm the previous delivery attempt.");
       } catch (error) {
         if (error instanceof TicketMailboxNotFoundError) {
           // The transport already accepted the reply. Escalate the bookkeeping failure.
@@ -191,7 +209,8 @@ export function buildWorkflowGraph(deps: WorkflowDeps) {
   graph
     .addEdge(START, "load_context")
     .addEdge("load_context", "run_triage")
-    .addConditionalEdges("run_triage", (state: WorkflowState) =>
+    .addEdge("run_triage", "save_triage")
+    .addConditionalEdges("save_triage", (state: WorkflowState) =>
       state.triage?.isGenuine ? "retrieve_kb" : "gate_triage_out_begin"
     )
     .addEdge("gate_triage_out_begin", "gate_triage_out_await")

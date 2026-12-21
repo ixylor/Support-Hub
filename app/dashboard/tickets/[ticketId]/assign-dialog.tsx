@@ -11,6 +11,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { toast } from "@/components/ui/toast";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import {
@@ -48,6 +49,7 @@ export function AssignDialog({
   const [error, setError] = useState<string | null>(null);
 
   async function handleAssign() {
+    if (saving) return;
     setSaving(true);
     setError(null);
     try {
@@ -61,26 +63,41 @@ export function AssignDialog({
         }),
       });
       if (!response.ok) {
-        throw new Error("Assignment failed.");
+        const payload = (await response.json().catch(() => null)) as { error?: string } | null;
+        if (response.status === 409) {
+          toast.add({ description: payload?.error ?? "Could not save the assignment.", type: "error" });
+          router.refresh();
+          return;
+        }
+        throw new Error(payload?.error ?? "Could not update the assignment.");
       }
       setRemark("");
       setOpen(false);
       // The card, the history and the list all read from the server, so a
       // refresh is what makes the change visible.
       router.refresh();
-    } catch {
-      setError("Could not update the assignment. Please try again.");
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "Could not update the assignment.");
     } finally {
       setSaving(false);
     }
   }
 
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
+    <Dialog open={open} onOpenChange={(next) => {
+      if (saving) return;
+      if (next) {
+        setAssignee(currentAssignee);
+        setPriority(currentPriority ?? NO_PRIORITY);
+        setRemark("");
+        setError(null);
+      }
+      setOpen(next);
+    }}>
       <DialogTrigger render={<Button size="sm" variant="outline" />}>
         {currentAssignee ? "Reassign" : "Assign"}
       </DialogTrigger>
-      <DialogContent>
+      <DialogContent data-pause-ticket-refresh={open ? "" : undefined} showCloseButton={!saving}>
         <DialogHeader>
           <DialogTitle>Assign ticket</DialogTitle>
           <DialogDescription>
@@ -90,7 +107,7 @@ export function AssignDialog({
 
         <div className="flex flex-col gap-4">
           <div className="flex flex-col gap-1.5">
-            <Label>Assignee</Label>
+            <Label htmlFor="assignment-assignee">Assignee</Label>
             <AssigneeCombobox
               value={assignee}
               onChange={setAssignee}
@@ -99,6 +116,8 @@ export function AssignDialog({
               trigger={
                 <button
                   type="button"
+                  id="assignment-assignee"
+                  disabled={saving}
                   className="flex h-10 w-full items-center justify-between border-b border-input bg-transparent py-2 text-left text-sm transition-colors focus-visible:border-b-ring focus-visible:outline-none"
                 >
                   <span className={assignee ? undefined : "text-muted-foreground"}>
@@ -112,7 +131,7 @@ export function AssignDialog({
 
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="priority">Priority</Label>
-            <Select value={priority}
+            <Select value={priority} disabled={saving}
               onValueChange={(value) => {
                 if (value) setPriority(value);
               }}
@@ -135,6 +154,7 @@ export function AssignDialog({
             <Label htmlFor="remark">Remark</Label>
             <Textarea
               id="remark"
+              readOnly={saving}
               value={remark}
               onChange={(event) => setRemark(event.target.value)}
               placeholder="Context for whoever picks this up (optional)"
@@ -143,14 +163,14 @@ export function AssignDialog({
             />
           </div>
 
-          {error ? <p className="text-sm text-destructive">{error}</p> : null}
+          {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
         </div>
 
         <DialogFooter>
-          <Button variant="ghost" onClick={() => setOpen(false)} disabled={saving}>
+          <Button className="normal-case tracking-normal" variant="ghost" onClick={() => setOpen(false)} disabled={saving}>
             Cancel
           </Button>
-          <Button onClick={handleAssign} disabled={saving} aria-busy={saving}>
+          <Button className="normal-case tracking-normal" onClick={handleAssign} disabled={saving} aria-busy={saving}>
             {saving ? <Spinner /> : null}
             {saving ? "Saving..." : "Save assignment"}
           </Button>

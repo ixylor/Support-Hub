@@ -2,6 +2,7 @@ import { and, asc, eq, sql } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { ticketApprovals, ticketMessages, tickets } from "@/lib/db/schema";
 import { searchKnowledgeBase } from "@/lib/kb/retrieve";
+import { splitQuotedContent } from "@/lib/tickets/quote-trim";
 import type { ThreadMessage, WorkflowState } from "../state";
 
 const KB_RESULT_LIMIT = 8;
@@ -25,7 +26,7 @@ function indentContinuationLines(body: string): string {
     .join("\n");
 }
 
-export function formatThread(thread: ThreadMessage[]): string {
+export function formatThread<T extends Pick<ThreadMessage, "direction" | "body">>(thread: T[]): string {
   return thread
     .map(
       (message) =>
@@ -57,6 +58,7 @@ export async function loadContextNode(state: WorkflowState): Promise<Partial<Wor
 
   const rows = await db
     .select({
+      id: ticketMessages.id,
       direction: ticketMessages.direction,
       senderEmail: ticketMessages.senderEmail,
       body: ticketMessages.body,
@@ -66,7 +68,7 @@ export async function loadContextNode(state: WorkflowState): Promise<Partial<Wor
     })
     .from(ticketMessages)
     .where(and(eq(ticketMessages.ticketId, state.ticketId), sql`${ticketMessages.delivery} IS DISTINCT FROM 'drafted'`))
-    .orderBy(asc(ticketMessages.sentAt));
+    .orderBy(asc(ticketMessages.sentAt), asc(ticketMessages.id));
 
   // Derived from the thread rather than carried in state, so a follow-up run
   // starting fresh still knows how many times we have already asked. Every
@@ -93,8 +95,14 @@ export async function loadContextNode(state: WorkflowState): Promise<Partial<Wor
     );
   const infoRounds = infoRoundRows.length;
 
+  const inboundIndex = state.inboundMessageId ? rows.findIndex((row) => row.id === state.inboundMessageId) : -1;
+  const thread = rows.filter((row, index) => row.direction === "outbound" || inboundIndex === -1 || index <= inboundIndex).map((row) => {
+    const visible = splitQuotedContent(row.body).visible;
+    return { ...row, body: visible.trim() ? visible : row.body };
+  });
+
   return {
-    thread: rows,
+    thread,
     subject: ticket.subject,
     requesterEmail: ticket.requesterEmail,
     infoRounds,

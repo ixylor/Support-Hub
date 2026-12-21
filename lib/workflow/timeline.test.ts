@@ -2,8 +2,10 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { agents, kbChunks, kbEntries, llmLogs, ticketApprovals, tickets } from "@/lib/db/schema";
+import { createTestUser } from "@/lib/test-helpers/users";
+import { user } from "@/lib/auth/schema";
 import { createTestTicket } from "@/lib/test-helpers/tickets";
-import { getApprovalCitations, getRunTimeline } from "./timeline";
+import { getApprovalCitations, getRunTimeline, reviewOutcome } from "./timeline";
 
 describe("workflow timeline", () => {
   let ticketId: string;
@@ -50,25 +52,28 @@ describe("workflow timeline", () => {
     expect(entries[0]).toMatchObject({
       kind: "agent",
       status: "completed",
-      detail: 'gpt-test: {"body":"Draft"}',
+      detail: '{"body":"Draft"}',
     });
     expect(entries[1]).toMatchObject({
       kind: "approval",
       label: "send_email",
       status: "pending",
-      detail: "Waiting for a reviewer",
+      outcome: "Waiting for review",
     });
   });
 
   it("exposes a stable status for completed review events", async () => {
+    const reviewerId = await createTestUser();
+    const [reviewer] = await db.select({ name: user.name }).from(user).where(eq(user.id, reviewerId));
     await db.insert(ticketApprovals).values({
       ticketId,
       graphThreadId: `timeline:${ticketId}:decided`,
       kind: "send_email",
       proposal: { body: "Draft" },
       confidence: "0.8",
-      status: "decided",
+      status: "superseded",
       decision: "approve",
+      decidedByUserId: reviewerId,
       decidedAt: new Date("2026-09-21T10:05:00Z"),
     });
 
@@ -78,8 +83,20 @@ describe("workflow timeline", () => {
       kind: "approval",
       id: expect.any(String),
       status: "approved",
-      detail: "approve by a reviewer",
+      outcome: `Approved by ${reviewer.name}`,
     });
+  });
+
+  it.each([
+    ["edit", "approved", "Edited and approved by Sam"],
+    ["reject_feedback", "rejected", "Rejected: Wrong product"],
+    ["override", "overridden", "Overridden by Sam"],
+    ["take_over", "taken_over", "Taken over by Sam"],
+    [null, "superseded", "Superseded"],
+  ] as const)("shows the human outcome for %s on consumed records", (decision, status, outcome) => {
+    expect(reviewOutcome({
+      decision, status: "superseded", feedback: "Wrong product", editedBody: "Updated", autoApprovedReason: null,
+    }, "Sam")).toMatchObject({ status, outcome });
   });
 
   it("resolves cited chunk titles and ignores malformed ids", async () => {

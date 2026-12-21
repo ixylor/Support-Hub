@@ -49,6 +49,7 @@ describe("send node", () => {
   function state(): WorkflowState {
     return {
       ticketId,
+      inboundMessageId: undefined,
       graphThreadId: "thread-1",
       subject: "Login is not working",
       requesterEmail: "customer@example.test",

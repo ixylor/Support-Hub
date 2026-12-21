@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { eq, inArray } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { user } from "@/lib/auth/schema";
 import {
@@ -7,6 +7,7 @@ import {
   ticketAssignments,
   ticketMessages,
   tickets,
+  workflowRuns,
 } from "@/lib/db/schema";
 
 const agentEmail = "e2e-tickets-agent@example.com";
@@ -189,7 +190,7 @@ test("an admin sees every ticket and can filter down to the unassigned queue", a
     await expect(page.getByRole("link", { name: "Already owned" })).toBeVisible();
     await expect(page.getByRole("link", { name: "Still in the queue" })).toBeVisible();
 
-    await page.getByRole("link", { name: "Unassigned" }).click();
+    await page.getByRole("link", { name: /^Unassigned/ }).click();
 
     await expect(page.getByRole("link", { name: "Still in the queue" })).toBeVisible();
     await expect(page.getByRole("link", { name: "Already owned" })).toHaveCount(0);
@@ -206,11 +207,12 @@ test("an admin assigns a ticket from the table and the agent then sees it", asyn
     await page.goto("/dashboard/tickets");
 
     // The inline picker: click the cell, search, pick a person.
-    await page.getByRole("button", { name: "Assign this ticket" }).click();
+    const row = page.getByRole("row", { name: /^Needs an owner/ });
+    await row.getByRole("button", { name: "Assign this ticket" }).click();
     await page.getByPlaceholder("Search people...").fill(agentEmail);
     await page.getByRole("option", { name: agentEmail }).click();
 
-    await expect(page.getByRole("button", { name: `Assigned to ${agentEmail}. Change.` })).toBeVisible();
+    await expect(row.getByRole("button", { name: `Assigned to ${agentEmail}. Change.` })).toBeVisible();
 
     // And the agent can now reach it, which is the point of assigning.
     await signIn(page, agentEmail);
@@ -229,13 +231,14 @@ test("an admin sets a priority from the table without disturbing the assignee", 
     await signIn(page, adminEmail);
     await page.goto("/dashboard/tickets");
 
-    await page.getByRole("button", { name: "Set a priority" }).click();
+    const row = page.getByRole("row", { name: /^Needs triage/ });
+    await row.getByRole("button", { name: "Set a priority" }).click();
     await page.getByPlaceholder("Search priority...").fill("Urgent");
     await page.getByRole("option", { name: "Urgent" }).click();
 
-    await expect(page.getByRole("button", { name: "Priority Urgent. Change." })).toBeVisible();
+    await expect(row.getByRole("button", { name: "Priority Urgent. Change." })).toBeVisible();
     await expect(
-      page.getByRole("button", { name: `Assigned to ${agentEmail}. Change.` })
+      row.getByRole("button", { name: `Assigned to ${agentEmail}. Change.` })
     ).toBeVisible();
   } finally {
     await teardown();
@@ -252,9 +255,30 @@ test("an agent cannot assign: the ticket page shows no assign control", async ({
     await signIn(page, agentEmail);
     await page.goto(`/dashboard/tickets/${ticketIds[0]}`);
 
-    await expect(page.getByText("Assignment")).toBeVisible();
+    await page.getByRole("tab", { name: "Details" }).click();
+    await expect(page.getByRole("heading", { name: "Assignment history" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Reassign" })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Assign" })).toHaveCount(0);
+  } finally {
+    await teardown();
+  }
+});
+
+test("queued workflow state disables ticket actions across tabs", async ({ page }) => {
+  const { ticketIds: [ticketId], teardown } = await seedTickets([{ subject: "Queued ticket", withMessages: true }]);
+  try {
+    const [inbound] = await db.select({ id: ticketMessages.id }).from(ticketMessages)
+      .where(and(eq(ticketMessages.ticketId, ticketId), eq(ticketMessages.direction, "inbound")));
+    await db.insert(workflowRuns).values({ ticketId, inboundMessageId: inbound.id, trigger: "manual" });
+
+    await signIn(page, adminEmail);
+    await page.goto(`/dashboard/tickets/${ticketId}`);
+    await expect(page.getByRole("button", { name: "Draft with agent" })).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Send", exact: true })).toBeDisabled();
+    await expect(page.getByText("The workflow is drafting a reply right now; wait for the review or reject it first.").first()).toBeVisible();
+    await page.getByRole("tab", { name: "Details" }).click();
+    await expect(page.getByRole("button", { name: "Run workflow" })).toBeDisabled();
+    await expect(page.getByText("The workflow is already running or waiting for your review.")).toBeVisible();
   } finally {
     await teardown();
   }

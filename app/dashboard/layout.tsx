@@ -4,6 +4,7 @@ import { auth } from "@/lib/auth/server";
 import { Logo } from "@/components/branding/logo";
 import { Nav } from "@/components/dashboard/nav";
 import { AccountDropdown } from "@/components/dashboard/account-dropdown";
+import { Toaster } from "@/components/ui/toast";
 import { ThemeToggle } from "@/components/dashboard/theme-toggle";
 import { isThemeValue, THEME_COOKIE_NAME } from "@/lib/theme";
 import {
@@ -75,6 +76,7 @@ export default async function DashboardLayout({ children }: { children: React.Re
           <main className="min-h-0 flex-1 overflow-y-auto bg-muted/20 px-4 py-5 sm:px-6 sm:py-7 lg:px-8">{children}</main>
         </div>
       </SidebarInset>
+      <Toaster />
     </SidebarProvider>
   );
 }

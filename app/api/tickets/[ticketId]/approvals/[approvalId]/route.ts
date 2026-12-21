@@ -1,4 +1,10 @@
 import { NextResponse } from "next/server";
+import { eq, sql } from "drizzle-orm";
+import { fromDrizzle } from "pg-boss";
+import { db } from "@/lib/db/client";
+import { workflowRuns } from "@/lib/db/schema";
+import { lockTicket } from "@/lib/tickets/locks";
+import { getActiveRun } from "@/lib/workflow/run-availability";
 import { auth } from "@/lib/auth/server";
 import { enqueue } from "@/lib/jobs/boss";
 import { drainAfterResponse } from "@/lib/jobs/after-response";
@@ -74,6 +80,9 @@ export async function POST(
   if (typeof decision !== "string" || !DECISIONS.includes(decision as ApprovalDecision)) {
     return badRequest(`decision must be one of: ${DECISIONS.join(", ")}`);
   }
+  if (approval.kind === "send_email" && decision === "override") {
+    return badRequest("Choose approve, edit, reject, or take over for a reply review.");
+  }
   if (decision === "edit" && (typeof editedBody !== "string" || editedBody.trim() === "")) {
     return badRequest("An edit requires the edited text.");
   }
@@ -101,7 +110,25 @@ export async function POST(
   };
 
   try {
-    await decideApproval(approvalId, verdict, viewer.id);
+    const conflict = await db.transaction(async (tx) => {
+      const ticket = await lockTicket(tx, ticketId);
+      if (!ticket || (viewer.role !== "admin" && ticket.assignedToUserId !== viewer.id)) {
+        return NextResponse.json({ error: "You can only decide approvals on tickets assigned to you." }, { status: 403 });
+      }
+      const run = await getActiveRun(ticketId, tx);
+      if (run && run.status !== "waiting_review") {
+        return NextResponse.json({ error: "The workflow is still preparing this review." }, { status: 409 });
+      }
+      await decideApproval(approvalId, verdict, viewer.id, tx);
+      if (run) {
+        await tx.update(workflowRuns).set({ status: "running", jobId: approvalId }).where(eq(workflowRuns.id, run.id));
+      }
+      await enqueue(QUEUES.workflowResume, { approvalId }, fromDrizzle(tx, sql), {
+        id: approvalId, singletonKey: approvalId,
+      });
+
+    });
+    if (conflict) return conflict;
   } catch (error) {
     if (error instanceof ApprovalAlreadyDecidedError) {
       // Another request won after our read. Do not enqueue here: this request
@@ -112,10 +139,9 @@ export async function POST(
         { status: 409 }
       );
     }
-    throw error;
+    return NextResponse.json({ error: "Could not record the decision. Try again." }, { status: 503 });
   }
 
-  await enqueue(QUEUES.workflowResume, { approvalId });
   drainAfterResponse();
   return NextResponse.json({ ok: true });
 }

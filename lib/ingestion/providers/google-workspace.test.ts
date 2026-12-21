@@ -73,6 +73,7 @@ describe("google workspace provider", () => {
               ],
               parts: [
                 { mimeType: "text/plain", body: { data: base64url("Hello there") } },
+                { mimeType: "text/html", body: { data: base64url("<p>Hello <b>there</b></p>") } },
                 {
                   mimeType: "text/plain",
                   filename: "log.txt",
@@ -95,6 +96,7 @@ describe("google workspace provider", () => {
         senderEmail: "customer@example.com",
         subject: "Help needed",
         bodyText: "Hello there",
+        bodyHtml: "<p>Hello <b>there</b></p>",
         sentAt: new Date(1758276000000),
         attachments: [{ id: "att-1", filename: "log.txt", contentType: "text/plain" }],
         messageIdHeader: null,

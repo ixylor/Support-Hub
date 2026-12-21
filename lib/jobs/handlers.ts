@@ -1,9 +1,6 @@
 import type { JobWithMetadata, PgBoss } from "pg-boss";
-import { eq } from "drizzle-orm";
-import { db } from "@/lib/db/client";
-import { tickets } from "@/lib/db/schema";
 import { markKbEntryFailed, processKbEntry } from "@/lib/kb/process-entry";
-import { resumeWorkflowRun, startWorkflowRun } from "@/lib/workflow/run";
+import { failExpiredWorkflowResume, failExpiredWorkflowRun, resumeWorkflowRun, startWorkflowRun } from "@/lib/workflow/run";
 import { QUEUES, type JobPayloads } from "./queues";
 
 export async function handleKbProcessJob(job: JobWithMetadata<JobPayloads["kb.process"]>): Promise<void> {
@@ -21,20 +18,19 @@ export async function handleKbProcessJob(job: JobWithMetadata<JobPayloads["kb.pr
 }
 
 export async function handleWorkflowRunJob(job: JobWithMetadata<JobPayloads["workflow.run"]>): Promise<void> {
-  try {
-    await startWorkflowRun(job.data.ticketId);
-  } catch (error) {
-    if (job.retryCount >= job.retryLimit) {
-      const message = error instanceof Error ? error.message : "The workflow run failed.";
-      await db.update(tickets).set({ status: "escalated" }).where(eq(tickets.id, job.data.ticketId));
-      console.error(`Workflow run for ticket ${job.data.ticketId} failed permanently: ${message}`);
-    }
-    throw error;
-  }
+  await startWorkflowRun(job.data.ticketId, job.data.runId, job.id, job.retryCount >= job.retryLimit);
 }
 
 export async function handleWorkflowResumeJob(job: JobWithMetadata<JobPayloads["workflow.resume"]>): Promise<void> {
-  await resumeWorkflowRun(job.data.approvalId);
+  await resumeWorkflowRun(job.data.approvalId, job.retryCount >= job.retryLimit);
+}
+
+export async function handleWorkflowFailedJob(job: JobWithMetadata<JobPayloads["workflow.failed"]>): Promise<void> {
+  if ("approvalId" in job.data) {
+    await failExpiredWorkflowResume(job.data.approvalId);
+  } else if (job.data.runId && job.sourceId) {
+    await failExpiredWorkflowRun(job.data.ticketId, job.data.runId, job.sourceId);
+  }
 }
 
 export async function registerHandlers(boss: PgBoss): Promise<void> {
@@ -45,4 +41,5 @@ export async function registerHandlers(boss: PgBoss): Promise<void> {
   await work(QUEUES.kbProcess, handleKbProcessJob);
   await work(QUEUES.workflowRun, handleWorkflowRunJob);
   await work(QUEUES.workflowResume, handleWorkflowResumeJob);
+  await work(QUEUES.workflowFailed, handleWorkflowFailedJob);
 }

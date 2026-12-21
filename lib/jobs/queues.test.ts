@@ -22,21 +22,25 @@ describe("job queue", () => {
     const boss = await getBoss();
     const entryId = crypto.randomUUID();
 
-    await enqueue(QUEUES.kbProcess, { entryId });
+    const jobId = crypto.randomUUID();
+    await enqueue(QUEUES.kbProcess, { entryId }, undefined, { id: jobId, singletonKey: entryId });
 
-    const [job] = await boss.fetch(QUEUES.kbProcess, { batchSize: 1 });
+    const job = await boss.getJobById(QUEUES.kbProcess, jobId);
     expect(job?.data).toEqual({ entryId });
-    await boss.complete(QUEUES.kbProcess, job!.id);
+    await boss.deleteJob(QUEUES.kbProcess, jobId);
   });
 
   it("enqueues workflow runs with their trigger", async () => {
     const boss = await getBoss();
     const ticketId = crypto.randomUUID();
 
-    await enqueue(QUEUES.workflowRun, { ticketId, trigger: "customer_reply" });
+    const runId = crypto.randomUUID();
+    const jobId = crypto.randomUUID();
+    await enqueue(QUEUES.workflowRun, { ticketId, trigger: "customer_reply", runId }, undefined, { id: jobId, singletonKey: runId });
 
-    const [job] = await boss.fetch(QUEUES.workflowRun, { batchSize: 1 });
-    expect(job?.data).toEqual({ ticketId, trigger: "customer_reply" });
-    await boss.complete(QUEUES.workflowRun, job!.id);
+    const job = await boss.getJobById(QUEUES.workflowRun, jobId);
+    expect(job?.data).toEqual({ ticketId, trigger: "customer_reply", runId });
+    expect(job?.singletonKey).toBe(runId);
+    await boss.deleteJob(QUEUES.workflowRun, jobId);
   });
 });
