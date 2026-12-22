@@ -8,8 +8,7 @@ import {
   ticketMessages,
   tickets,
 } from "@/lib/db/schema";
-import { user } from "@/lib/auth/schema";
-import { auth } from "@/lib/auth/server";
+import { createTestUser } from "@/lib/test-helpers/users";
 import {
   getTicketWithMessages,
   listTickets,
@@ -19,15 +18,8 @@ import {
 } from "./queries";
 
 async function createUser(role: "agent" | "admin"): Promise<TicketViewer> {
-  const result = await auth.api.signUpEmail({
-    body: {
-      email: `tickets-queries-test-${crypto.randomUUID()}@example.com`,
-      password: "x".repeat(16),
-      name: role === "admin" ? "Admin User" : "Agent User",
-    },
-  });
-  await db.update(user).set({ role }).where(eq(user.id, result.user.id));
-  return { id: result.user.id, role };
+  const id = await createTestUser(role, role === "admin" ? "Admin User" : "Agent User");
+  return { id, role };
 }
 
 describe("tickets queries", () => {
@@ -37,16 +29,14 @@ describe("tickets queries", () => {
   let otherAgent: TicketViewer;
 
   beforeAll(async () => {
-    const result = await auth.api.signUpEmail({
-      body: { email: `tickets-queries-test-${crypto.randomUUID()}@example.com`, password: "x".repeat(16), name: "Seed" },
-    });
+    const seedUserId = await createTestUser("agent", "Seed");
     const [connection] = await db
       .insert(mailboxConnections)
       .values({
         provider: "microsoft",
         mailboxAddress: "support@example.com",
         encryptedRefreshToken: "unused-in-this-test",
-        connectedByUserId: result.user.id,
+        connectedByUserId: seedUserId,
         status: "disconnected",
       })
       .returning({ id: mailboxConnections.id });

@@ -2,7 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { eq } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { attachments, mailboxConnections, ticketMessages, tickets, workflowRuns } from "@/lib/db/schema";
-import { auth } from "@/lib/auth/server";
+import { createTestUser } from "@/lib/test-helpers/users";
 import type { ProviderMessage } from "./provider";
 import { ingestMessage } from "./ingest-message";
 
@@ -38,16 +38,14 @@ describe("ingestMessage", () => {
   });
 
   beforeAll(async () => {
-    const result = await auth.api.signUpEmail({
-      body: { email: `ingest-test-${crypto.randomUUID()}@example.com`, password: "x".repeat(16), name: "Seed" },
-    });
+    const seedUserId = await createTestUser("agent", "Seed");
     const [connection] = await db
       .insert(mailboxConnections)
       .values({
         provider: "microsoft",
         mailboxAddress: "support@example.com",
         encryptedRefreshToken: "unused-in-this-test",
-        connectedByUserId: result.user.id,
+        connectedByUserId: seedUserId,
         status: "disconnected",
       })
       .returning({ id: mailboxConnections.id });
@@ -158,16 +156,14 @@ describe("ingestMessage", () => {
   });
 
   it("creates separate tickets when different mailbox connections share a provider thread id", async () => {
-    const result = await auth.api.signUpEmail({
-      body: { email: `ingest-test-${crypto.randomUUID()}@example.com`, password: "x".repeat(16), name: "Seed" },
-    });
+    const seedUserId = await createTestUser("agent", "Seed");
     const [otherConnection] = await db
       .insert(mailboxConnections)
       .values({
         provider: "microsoft",
         mailboxAddress: "support-other@example.com",
         encryptedRefreshToken: "unused-in-this-test",
-        connectedByUserId: result.user.id,
+        connectedByUserId: seedUserId,
         status: "disconnected",
       })
       .returning({ id: mailboxConnections.id });

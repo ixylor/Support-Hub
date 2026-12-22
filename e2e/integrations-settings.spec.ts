@@ -3,24 +3,16 @@ import { eq } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { mailboxConnections } from "@/lib/db/schema";
 import { capturePage, uiViewports, uiThemes, waitForInteractive } from "./helpers/ui";
+import { seedCredentialAccount } from "./helpers/credential-account";
 import { user } from "@/lib/auth/schema";
 
 const adminEmail = "e2e-integrations-admin@example.com";
 const agentEmail = "e2e-integrations-agent@example.com";
 const password = "correct-horse-battery-staple";
 
-test.beforeAll(async ({ baseURL }) => {
-  for (const email of [adminEmail, agentEmail]) {
-    await fetch(`${baseURL}/api/auth/sign-up/email`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Origin: baseURL! },
-      body: JSON.stringify({ email, password, name: email }),
-    }).catch(() => {
-      // Already exists from a previous run — sign-in is what these tests verify anyway.
-    });
-  }
-
-  await db.update(user).set({ role: "admin" }).where(eq(user.email, adminEmail));
+test.beforeAll(async () => {
+  await seedCredentialAccount({ email: adminEmail, password, name: adminEmail, role: "admin" });
+  await seedCredentialAccount({ email: agentEmail, password, name: agentEmail });
 });
 
 async function signIn(page: import("@playwright/test").Page, email: string) {

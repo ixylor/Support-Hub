@@ -43,9 +43,7 @@ const testServerUrl = `http://localhost:${testServerPort}`;
 export default defineConfig({
   testDir: "./e2e",
   outputDir: "./test-results/playwright",
-  // Seeds the accounts every spec signs in with, once, before any worker
-  // starts — see e2e/global-setup.ts for why per-spec sign-up alone races
-  // against a freshly truncated database.
+  // Seed shared sign-in fixtures in the test database before workers start.
   globalSetup: "./e2e/global-setup.ts",
   webServer: [
     {

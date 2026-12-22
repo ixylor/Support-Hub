@@ -6,26 +6,16 @@ import { user } from "@/lib/auth/schema";
 import { kbEntries } from "@/lib/db/schema";
 import { knowledgeBaseReadiness } from "@/lib/kb/entries";
 import { waitForInteractive } from "./helpers/ui";
+import { seedCredentialAccount } from "./helpers/credential-account";
 
 const adminEmail = "e2e-kb-admin@example.com";
 const agentEmail = "e2e-kb-agent@example.com";
 const password = "correct-horse-battery-staple";
 
 test.describe("knowledge base", () => {
-  test.beforeAll(async ({ baseURL }) => {
-    // Sign up over HTTP rather than importing lib/auth/server directly — see
-    // the note in e2e/login.spec.ts.
-    for (const email of [adminEmail, agentEmail]) {
-      await fetch(`${baseURL}/api/auth/sign-up/email`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Origin: baseURL! },
-        body: JSON.stringify({ email, password, name: email }),
-      }).catch(() => {
-        // Already exists from a previous run — sign-in is what these tests verify anyway.
-      });
-    }
-
-    await db.update(user).set({ role: "admin" }).where(eq(user.email, adminEmail));
+  test.beforeAll(async () => {
+    await seedCredentialAccount({ email: adminEmail, password, name: adminEmail, role: "admin" });
+    await seedCredentialAccount({ email: agentEmail, password, name: agentEmail });
   });
 
   async function signIn(page: import("@playwright/test").Page, email: string) {

@@ -1,21 +1,23 @@
+import { randomUUID } from "node:crypto";
 import { test, expect } from "@playwright/test";
 import { waitForInteractive } from "./helpers/ui";
+import { seedCredentialAccount } from "./helpers/credential-account";
 
 const email = "e2e-agent@example.com";
 const password = "correct-horse-battery-staple";
 
-test.beforeAll(async ({ baseURL }) => {
-  // Sign up over HTTP rather than importing lib/auth/server directly: that module
-  // reads OAuth secrets via a top-level await, which Playwright's own TypeScript
-  // transform can't execute in a file it loads directly (it isn't part of the app
-  // server bundle, so top-level await there is unsupported, unlike in Next.js itself).
-  await fetch(`${baseURL}/api/auth/sign-up/email`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Origin: baseURL! },
-    body: JSON.stringify({ email, password, name: "E2E Agent" }),
-  }).catch(() => {
-    // Already exists from a previous run — sign-in is what this test verifies anyway.
+test.beforeAll(async () => {
+  await seedCredentialAccount({ email, password, name: email });
+});
+
+test("refuses public email sign-up", async ({ request, baseURL }) => {
+  const response = await request.post("/api/auth/sign-up/email", {
+    headers: { Origin: baseURL! },
+    data: { email: `e2e-signup-${randomUUID()}@example.com`, password, name: "Public Sign-up" },
   });
+
+  expect(response.status()).toBe(400);
+  expect(await response.json()).toMatchObject({ code: "EMAIL_PASSWORD_SIGN_UP_DISABLED" });
 });
 
 test("signs in with email and password and reaches the dashboard", async ({ page }) => {

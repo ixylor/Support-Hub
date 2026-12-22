@@ -13,26 +13,17 @@ import {
 } from "@/lib/db/schema";
 
 import { capturePage, uiViewports, uiThemes, waitForInteractive } from "./helpers/ui";
+import { seedCredentialAccount } from "./helpers/credential-account";
 
 const agentEmail = "e2e-tickets-agent@example.com";
 const otherAgentEmail = "e2e-tickets-other-agent@example.com";
 const adminEmail = "e2e-tickets-admin@example.com";
 const password = "correct-horse-battery-staple";
 
-test.beforeAll(async ({ baseURL }) => {
-  // Sign up over HTTP rather than importing lib/auth/server directly — see the
-  // note in e2e/prompt-settings.spec.ts.
-  for (const email of [agentEmail, otherAgentEmail, adminEmail]) {
-    await fetch(`${baseURL}/api/auth/sign-up/email`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Origin: baseURL! },
-      body: JSON.stringify({ email, password, name: email }),
-    }).catch(() => {
-      // Already exists from a previous run — sign-in is what these tests verify anyway.
-    });
-  }
-
-  await db.update(user).set({ role: "admin" }).where(eq(user.email, adminEmail));
+test.beforeAll(async () => {
+  await seedCredentialAccount({ email: adminEmail, password, name: adminEmail, role: "admin" });
+  await seedCredentialAccount({ email: agentEmail, password, name: agentEmail });
+  await seedCredentialAccount({ email: otherAgentEmail, password, name: otherAgentEmail });
 });
 
 async function signIn(page: import("@playwright/test").Page, email: string) {
@@ -151,8 +142,10 @@ test("the ticket thread shows Outlook delivery and reveals an edited reply's ori
       { body: "Sent directly", delivery: "sent", sentVia: "support_hub" },
       { body: "Removed in Outlook", delivery: "discarded", sentVia: "support_hub" },
     ] as const;
-    await db.insert(ticketMessages).values(replies.map((message): typeof ticketMessages.$inferInsert => ({
+    await db.insert(ticketMessages).values(replies.map((message, index): typeof ticketMessages.$inferInsert => ({
       ...message, ticketId, direction: "outbound", senderEmail: "support@example.com", providerMessageId: crypto.randomUUID(),
+      // Equal times would order the messages by random id, and the last one opens by default.
+      sentAt: new Date(Date.UTC(2026, 8, 18, 9, index)),
     })));
 
     await signIn(page, adminEmail);

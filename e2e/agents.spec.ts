@@ -1,29 +1,17 @@
 import { expect, test } from "@playwright/test";
-import { eq } from "drizzle-orm";
 import { db } from "@/lib/db/client";
-import { user } from "@/lib/auth/schema";
 import { workflowSettings } from "@/lib/db/schema";
 import { waitForInteractive } from "./helpers/ui";
+import { seedCredentialAccount } from "./helpers/credential-account";
 
 const adminEmail = "e2e-agents-admin@example.com";
 const agentEmail = "e2e-agents-agent@example.com";
 const password = "correct-horse-battery-staple";
 
 test.describe("agents settings", () => {
-  test.beforeAll(async ({ baseURL }) => {
-    // Sign up over HTTP rather than importing lib/auth/server directly — see
-    // the note in e2e/login.spec.ts.
-    for (const email of [adminEmail, agentEmail]) {
-      await fetch(`${baseURL}/api/auth/sign-up/email`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Origin: baseURL! },
-        body: JSON.stringify({ email, password, name: email }),
-      }).catch(() => {
-        // Already exists from a previous run — sign-in is what these tests verify anyway.
-      });
-    }
-
-    await db.update(user).set({ role: "admin" }).where(eq(user.email, adminEmail));
+  test.beforeAll(async () => {
+    await seedCredentialAccount({ email: adminEmail, password, name: adminEmail, role: "admin" });
+    await seedCredentialAccount({ email: agentEmail, password, name: agentEmail });
   });
 
   async function signIn(page: import("@playwright/test").Page, email: string) {

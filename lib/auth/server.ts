@@ -28,16 +28,25 @@ export const auth = betterAuth({
     protocol: process.env.NODE_ENV === "development" ? "http" : "https",
   },
   database: drizzleAdapter(authDb, { provider: "pg", schema }),
+  disabledPaths: ["/admin/create-user"],
   emailAndPassword: {
     enabled: true,
+    disableSignUp: true,
   },
   socialProviders: {
     google: {
       clientId: process.env.GOOGLE_CLIENT_ID ?? "",
       clientSecret: process.env.GOOGLE_CLIENT_SECRET ?? "",
+      disableSignUp: true,
     },
   },
   user: {
+    validateUserInfo({ source }) {
+      // The direct ID-token flow does not read the Google provider's sign-up option.
+      if (source.action === "create-user" && source.method !== "admin") {
+        return { error: "signup_disabled" };
+      }
+    },
     additionalFields: {
       role: {
         type: "string",

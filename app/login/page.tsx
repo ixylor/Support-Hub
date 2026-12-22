@@ -1,12 +1,25 @@
 "use client";
 
-import { useState } from "react";
-import { useRouter } from "next/navigation";
+import { Suspense, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import { ImeldLogo } from "@/components/brand/imeld-logo";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { signIn } from "@/lib/auth/client";
+
+function GoogleSignInError() {
+  const code = useSearchParams().get("error");
+  if (code === null) return null;
+
+  return (
+    <p role="alert" className="text-sm text-destructive">
+      {code === "signup_disabled"
+        ? "No account exists for this Google address. Ask an admin to add you."
+        : "Unable to sign in with Google."}
+    </p>
+  );
+}
 
 export default function LoginPage() {
   const router = useRouter();
@@ -49,7 +62,10 @@ export default function LoginPage() {
             <Button type="submit" size="lg">Sign in</Button>
           </FieldGroup>
         </form>
-        <Button type="button" variant="outline" size="lg" onClick={() => signIn.social({ provider: "google", callbackURL: "/dashboard" })}>
+        <Suspense fallback={null}>
+          <GoogleSignInError />
+        </Suspense>
+        <Button type="button" variant="outline" size="lg" onClick={() => signIn.social({ provider: "google", callbackURL: "/dashboard", errorCallbackURL: "/login" })}>
           Continue with Google
         </Button>
       </div>
