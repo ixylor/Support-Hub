@@ -128,7 +128,7 @@ describe("auth server", () => {
       if (existing) {
         await expect(result).resolves.toMatchObject({ user: { id }, token: expect.any(String) });
       } else {
-        await expect(result).rejects.toMatchObject({ body: { code: "signup_disabled" } });
+        await expect(result).rejects.toMatchObject({ body: { code: "OAUTH_LINK_ERROR", message: "signup disabled" } });
         expect(await db.select().from(user).where(eq(user.email, email))).toHaveLength(0);
       }
     } finally {

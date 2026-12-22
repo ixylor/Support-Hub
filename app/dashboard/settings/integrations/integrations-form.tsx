@@ -247,6 +247,8 @@ export function IntegrationsForm({
               Reads your mailbox and shared mailboxes you can open in Outlook. If your sign-in expires, sign in again here.
             </p>
             {configured.microsoft ? (
+              // This route redirects to Microsoft, so it needs a full page load and must never be prefetched.
+              // eslint-disable-next-line @next/next/no-html-link-for-pages
               <a className={buttonVariants()} href={microsoftSignIn}>Sign in with Microsoft</a>
             ) : <p className="text-sm text-muted-foreground">Save Microsoft credentials to enable sign-in.</p>}
             <form className="space-y-2" onSubmit={(event) => addMailbox(event, "delegated")}>

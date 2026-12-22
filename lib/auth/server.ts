@@ -42,7 +42,7 @@ export const auth = betterAuth({
   },
   user: {
     validateUserInfo({ source }) {
-      // The direct ID-token flow does not read the Google provider's sign-up option.
+      // Backstop for any sign-in method that does not read its own sign-up option.
       if (source.action === "create-user" && source.method !== "admin") {
         return { error: "signup_disabled" };
       }

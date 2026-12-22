@@ -1,3 +1,8 @@
 ignoredBuiltDependencies:
   - sharp
   - unrs-resolver
+
+# Patched versions for packages whose parents still ask for a vulnerable range.
+overrides:
+  "@esbuild-kit/core-utils>esbuild": ^0.25.0
+  "ansi-to-react>linkify-it": ^5.0.2
