@@ -1,7 +1,7 @@
 import { and, asc, desc, eq, ilike, inArray, isNull, ne, or, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { db } from "@/lib/db/client";
-import { attachments, mailboxConnections, ticketAssignments, ticketMessages, tickets } from "@/lib/db/schema";
+import { attachments, mailboxConnections, ticketApprovals, ticketAssignments, ticketMessages, tickets } from "@/lib/db/schema";
 import { user } from "@/lib/auth/schema";
 import type { MailboxBadgeMailbox } from "@/lib/mailbox/types";
 
@@ -30,6 +30,10 @@ export type TicketListItem = {
   assignee: TicketAssignee | null;
   lastMessageAt: Date;
   messageCount: number;
+  lastPolledAt?: Date | null;
+  senderName?: string | null;
+  preview?: string | null;
+  approvalKind?: (typeof ticketApprovals.$inferSelect)["kind"] | null;
   mailbox: MailboxBadgeMailbox;
   source: (typeof tickets.$inferSelect)["source"];
   mailboxProvider: (typeof mailboxConnections.$inferSelect)["provider"];
@@ -92,6 +96,18 @@ function visibilityFilter(viewer: TicketViewer): SQL | undefined {
 // layered on top of the visibility rule above, never a widening of it.
 export type TicketListFilter = "all" | "mine" | "unassigned" | "needs_review";
 
+export async function listInboxFolderCounts(viewer: TicketViewer) {
+  return db.select({ status: tickets.status, total: sql<number>`count(*)::int` })
+    .from(tickets)
+    .where(and(visibilityFilter(viewer), viewer.role === "admin" ? undefined : ne(tickets.status, "triaged_out")))
+    .groupBy(tickets.status);
+}
+
+export function listInboxMailboxes() {
+  return db.select({ id: mailboxConnections.id, address: mailboxConnections.mailboxAddress, lastPolledAt: mailboxConnections.lastPolledAt })
+    .from(mailboxConnections);
+}
+
 function listFilter(filter: TicketListFilter, viewer: TicketViewer): SQL | undefined {
   if (filter === "needs_review") {
     return eq(tickets.status, "pending_review");
@@ -110,7 +126,7 @@ function listFilter(filter: TicketListFilter, viewer: TicketViewer): SQL | undef
 export async function listTickets(
   viewer: TicketViewer,
   filter: TicketListFilter = "all",
-  options: { showTriagedOut?: boolean; mailboxConnectionId?: string } = {}
+  options: { showTriagedOut?: boolean; mailboxConnectionId?: string; includeInboxPreview?: boolean } = {}
 ): Promise<TicketListItem[]> {
   const conditions = [
     visibilityFilter(viewer),
@@ -119,7 +135,12 @@ export async function listTickets(
     options.mailboxConnectionId ? eq(tickets.mailboxConnectionId, options.mailboxConnectionId) : undefined,
   ].filter((condition): condition is SQL => condition !== undefined);
 
-  const rows = await db
+  const pending = db.selectDistinctOn([ticketApprovals.ticketId], { ticketId: ticketApprovals.ticketId, kind: ticketApprovals.kind })
+    .from(ticketApprovals)
+    .where(eq(ticketApprovals.status, "pending"))
+    .orderBy(ticketApprovals.ticketId, desc(ticketApprovals.createdAt))
+    .as("pending_ticket_approval");
+  const base = db
     .select({
       id: tickets.id,
       subject: tickets.subject,
@@ -142,12 +163,25 @@ export async function listTickets(
       lastMessageAt: sql<Date>`coalesce(max(${ticketMessages.sentAt}), ${tickets.createdAt})`.mapWith(
         (value: string) => new Date(value)
       ),
+      ...(options.includeInboxPreview ? {
+        lastPolledAt: mailboxConnections.lastPolledAt,
+        senderName: sql<string | null>`(array_agg(${ticketMessages.senderName}
+          order by ${ticketMessages.sentAt}, ${ticketMessages.id})
+          filter (where ${ticketMessages.direction} = 'inbound'))[1]`,
+        preview: sql<string | null>`(array_agg(left(${ticketMessages.body}, 240)
+          order by ${ticketMessages.sentAt} desc, ${ticketMessages.id} desc)
+          filter (where ${ticketMessages.direction} = 'inbound'))[1]`,
+        approvalKind: pending.kind,
+      } : {}),
       messageCount: sql<number>`count(${ticketMessages.id})::int`,
     })
     .from(tickets)
     .innerJoin(mailboxConnections, eq(mailboxConnections.id, tickets.mailboxConnectionId))
     .leftJoin(ticketMessages, eq(ticketMessages.ticketId, tickets.id))
     .leftJoin(user, eq(user.id, tickets.assignedToUserId))
+    .$dynamic();
+  const query = options.includeInboxPreview ? base.leftJoin(pending, eq(pending.ticketId, tickets.id)) : base;
+  const rows = await query
     .where(conditions.length ? and(...conditions) : undefined)
     .groupBy(
       tickets.id,
@@ -161,9 +195,11 @@ export async function listTickets(
       mailboxConnections.delegatedVia,
       mailboxConnections.sendMode,
       mailboxConnections.status,
+      mailboxConnections.lastPolledAt,
       tickets.createdAt,
       user.id,
-      user.name
+      user.name,
+      ...(options.includeInboxPreview ? [pending.kind] : []),
     )
     .orderBy(desc(sql`coalesce(max(${ticketMessages.sentAt}), ${tickets.createdAt})`));
 

@@ -6,6 +6,8 @@ import { mailboxConnections, ticketMessages, ticketSendAttempts, tickets, workfl
 import { getMailTransport } from "@/lib/mail/transports";
 import { bindWebReplyThread, webReplySubject } from "@/lib/mail/web-reply";
 import { normalizeEmailBody } from "@/lib/mail/format";
+import { normalizeMailText } from "@/lib/mail/html-to-text";
+import { MAX_REPLY_TEXT, replyDocumentHasText, replyDocumentToHtml, replyDocumentToText, validateReplyDocument } from "@/lib/mail/reply-document";
 import { runAgent } from "@/lib/workflow/run-agent";
 import { azureChatClient } from "@/lib/ai/chat";
 import { getTicketWithMessages, type TicketViewer } from "@/lib/tickets/queries";
@@ -54,7 +56,11 @@ export async function POST(
   const ticket = await getTicketWithMessages(ticketId, viewer);
   if (!ticket) return NextResponse.json({ error: "Ticket not found." }, { status: 404 });
 
-  const input = (await request.json().catch(() => null)) as { action?: string; body?: unknown } | null;
+  const input = (await request.json().catch(() => null)) as { action?: string; body?: unknown; document?: unknown } | null;
+  const document = input?.document === undefined ? null : validateReplyDocument(input.document);
+  if (input?.document !== undefined && (!document || input.action === "draft")) {
+    return NextResponse.json({ error: "Invalid reply document." }, { status: 400 });
+  }
   if (input?.action === "draft") {
     return lockDb.transaction(async (tx) => {
       if (!await tryDraftLock(tx, ticketId)) {
@@ -95,9 +101,10 @@ export async function POST(
     return NextResponse.json({ error: "A valid Idempotency-Key is required." }, { status: 400 });
   }
 
-  const body = typeof input?.body === "string" ? input.body.trim() : "";
-  if (!body) return NextResponse.json({ error: "Write a reply before sending." }, { status: 400 });
-  if (body.length > 20000) return NextResponse.json({ error: "Reply is too long." }, { status: 400 });
+  const body = document ? replyDocumentToText(document) : typeof input?.body === "string" ? normalizeMailText(input.body) : "";
+  if (!body || (document && !replyDocumentHasText(document))) return NextResponse.json({ error: "Write a reply before sending." }, { status: 400 });
+  if (body.length > MAX_REPLY_TEXT) return NextResponse.json({ error: "Reply is too long." }, { status: 400 });
+  const bodyHtml = document ? replyDocumentToHtml(document) : undefined;
 
   const uncertain = () => NextResponse.json({ error: "The mailbox did not confirm delivery. Check it before sending again." }, { status: 502 });
   return lockDb.transaction(async (deliveryLock) => {
@@ -169,6 +176,7 @@ export async function POST(
         to: current.requesterEmail,
         subject: web ? webReplySubject(ticketId, current.subject) : replySubject(current.subject),
         bodyText: body,
+        ...(bodyHtml !== undefined && { bodyHtml }),
         ...(syntheticInbound && !latestOutbound ? { initialWebReply: true } : {}),
         threadId: current.providerThreadId,
         replyToProviderMessageId: inbound?.providerMessageId ?? null,
@@ -185,6 +193,7 @@ export async function POST(
           sentVia: "support_hub",
           senderEmail: mailbox.address,
           body,
+          bodyHtml,
           providerMessageId: sent.providerMessageId,
           messageIdHeader: sent.messageIdHeader,
           inReplyToHeader: inReplyTo,

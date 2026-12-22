@@ -6,7 +6,98 @@ const ALLOWED_TAGS = new Set([
 ]);
 const DROP_TAGS = new Set(["script", "style", "iframe", "object", "embed", "template", "textarea", "select", "button", "noscript", "title"]);
 const ATTRIBUTES = ["alt", "title", "dir", "lang", "align", "valign", "bgcolor", "color", "face", "size", "border", "cellpadding", "cellspacing", "width", "height", "colspan", "rowspan"];
-const STYLE_PROPERTIES = /^(?:color|background-color|font(?:-family|-size|-style|-weight)?|line-height|letter-spacing|text-align|text-decoration(?:-line|-color)?|vertical-align|white-space|width|max-width|height|max-height|padding(?:-(?:top|right|bottom|left))?|margin(?:-(?:top|right|bottom|left))?|border(?:-(?:top|right|bottom|left|color|style|width|radius))?|border-collapse|border-spacing)$/;
+const STYLE_PROPERTIES = /^(?:color|background-color|font(?:-family|-size|-style|-weight)?|line-height|letter-spacing|text-align|text-indent|text-decoration(?:-line|-color)?|list-style-type|list-style-position|tab-size|vertical-align|white-space|width|max-width|height|max-height|padding(?:-(?:top|right|bottom|left))?|margin(?:-(?:top|right|bottom|left))?|border(?:-(?:top|right|bottom|left|color|style|width|radius))?|border-collapse|border-spacing)$/;
+const LIST_ATTRIBUTES: Record<string, string[]> = {
+  ol: ["start", "type", "reversed"],
+  ul: ["type"],
+  li: ["type", "value"],
+};
+const MAX_STYLESHEET_SIZE = 64 * 1024;
+const MAX_RULES = 256;
+const MAX_STYLED_ELEMENTS = 2000;
+const SIMPLE_SELECTOR = /^(?:[a-z][\w-]*|\*)?(?:[.#][\w-]+)*$/i;
+
+function safeDeclarations(style: CSSStyleDeclaration) {
+  return Array.from(style).flatMap((property) => {
+    const value = style.getPropertyValue(property);
+    return STYLE_PROPERTIES.test(property) && /^[\w ,.#%()+/'"-]+$/.test(value) && !/(?:url|image|var)\s*\(/i.test(value)
+      ? [{ property, value, important: style.getPropertyPriority(property) === "important" }] : [];
+  });
+}
+
+function inlineEmailStyles(body: DocumentFragment, doc: Document) {
+  const styles = body.querySelectorAll("style");
+  if (!styles.length || styles.length > MAX_RULES) return;
+  let size = 0;
+  for (const style of styles) {
+    size += style.textContent?.length ?? 0;
+    if (size > MAX_STYLESHEET_SIZE) return;
+  }
+  const walker = body.ownerDocument.createTreeWalker(body, 1);
+  for (let count = 0; walker.nextNode(); count++) {
+    if (count >= MAX_STYLED_ELEMENTS) return;
+  }
+
+  const declarations: { selector: string; specificity: number[]; order: number; property: string; value: string; important: boolean }[] = [];
+  let order = 0;
+  try {
+    const Sheet = doc.defaultView?.CSSStyleSheet;
+    if (!Sheet) return;
+    // A constructed sheet is never adopted. Its rules cannot load resources.
+    const sheet = new Sheet();
+    for (const style of styles) {
+      if (style.namespaceURI !== "http://www.w3.org/1999/xhtml" || style.getAttribute("media")?.trim()) continue;
+      sheet.replaceSync(style.textContent ?? "");
+      for (const rule of Array.from(sheet.cssRules)) {
+        if (++order > MAX_RULES) return;
+        if (rule.type !== 1) continue;
+        const { selectorText, style } = rule as CSSStyleRule;
+        const properties = safeDeclarations(style);
+        if (!properties.length || selectorText.length > 512) continue;
+        for (const candidate of selectorText.split(",")) {
+          const selector = candidate.trim();
+          const parts = selector.replace(/\s*>\s*/g, ">").split(/>|\s+/);
+          if (parts.length > 4 || !parts.every((part) => part && SIMPLE_SELECTOR.test(part))) continue;
+          const specificity = [
+            (selector.match(/#/g) ?? []).length,
+            (selector.match(/\./g) ?? []).length,
+            parts.filter((part) => /^[a-z]/i.test(part)).length,
+          ];
+          for (const property of properties) declarations.push({ selector, specificity, order, ...property });
+          if (declarations.length > MAX_RULES * 8) return;
+        }
+      }
+    }
+  } catch {
+    return;
+  }
+
+  declarations.sort((a, b) => Number(a.important) - Number(b.important) ||
+    a.specificity[0] - b.specificity[0] || a.specificity[1] - b.specificity[1] ||
+    a.specificity[2] - b.specificity[2] || a.order - b.order);
+  const matches = new Map<string, NodeListOf<HTMLElement>>();
+  const inline = new Map<HTMLElement, CSSStyleDeclaration>();
+  let applications = 0;
+  for (const { selector, property, value } of declarations) {
+    if (!matches.has(selector)) {
+      try {
+        matches.set(selector, body.querySelectorAll<HTMLElement>(selector));
+      } catch {
+        continue;
+      }
+    }
+    for (const element of matches.get(selector)!) {
+      if (++applications > 20000) return;
+      if (!element.style || !ALLOWED_TAGS.has(element.localName)) continue;
+      if (!inline.has(element)) inline.set(element, body.ownerDocument.createElement("span").style);
+      inline.get(element)!.setProperty(property, value);
+    }
+  }
+  for (const [element, merged] of inline) {
+    for (const { property, value } of safeDeclarations(element.style)) merged.setProperty(property, value);
+    element.setAttribute("style", merged.cssText);
+  }
+}
 
 export const EMAIL_CSP = "default-src 'none'; img-src https: data: cid:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
 export const EMAIL_STYLE = [
@@ -45,15 +136,12 @@ function copySafe(node: Node, parent: Node, doc: Document) {
   let destination = parent;
   if (ALLOWED_TAGS.has(tag)) {
     const element = doc.createElement(tag);
-    for (const name of ATTRIBUTES) {
+    for (const name of [...ATTRIBUTES, ...(LIST_ATTRIBUTES[tag] ?? [])]) {
       const value = source.getAttribute(name);
       if (value !== null) element.setAttribute(name, value);
     }
-    for (const property of Array.from(source.style)) {
-      const value = source.style.getPropertyValue(property);
-      if (STYLE_PROPERTIES.test(property) && /^[\w ,.#%()+/'"-]+$/.test(value) && !/(?:url|image|var)\s*\(/i.test(value)) {
-        element.style.setProperty(property, value);
-      }
+    for (const { property, value } of safeDeclarations(source.style)) {
+      element.style.setProperty(property, value);
     }
     if (tag === "a") {
       const href = safeUrl(source.getAttribute("href") ?? "", false);
@@ -86,6 +174,7 @@ export function splitEmailHtml(html: string, doc: Document): { visible: string; 
   // Parsing in an inert template prevents requests from discarded elements.
   template.innerHTML = html;
   const body = template.content;
+  inlineEmailStyles(body, doc);
   const quoted = doc.createDocumentFragment();
   const markers = body.querySelectorAll("blockquote, .gmail_quote, .gmail_attr, #divRplyFwdMsg, #appendonsend, a, p, div");
   for (const element of markers) {

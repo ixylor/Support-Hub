@@ -12,7 +12,7 @@ import {
   workflowRuns,
 } from "@/lib/db/schema";
 
-import { capturePage, uiViewports, uiThemes } from "./helpers/ui";
+import { capturePage, uiViewports, uiThemes, waitForInteractive } from "./helpers/ui";
 
 const agentEmail = "e2e-tickets-agent@example.com";
 const otherAgentEmail = "e2e-tickets-other-agent@example.com";
@@ -37,7 +37,9 @@ test.beforeAll(async ({ baseURL }) => {
 
 async function signIn(page: import("@playwright/test").Page, email: string) {
   await page.goto("/login");
-  await page.getByLabel("Email").fill(email);
+  const emailInput = page.getByLabel("Email");
+  await waitForInteractive(emailInput);
+  await emailInput.fill(email);
   await page.getByLabel("Password").fill(password);
   await page.getByRole("button", { name: "Sign in" }).click();
   await page.waitForURL(/\/dashboard(?:\/setup)?$/);
@@ -125,12 +127,15 @@ test("an agent can view the message thread of a ticket assigned to them", async 
     await signIn(page, agentEmail);
     await page.goto("/dashboard/tickets");
 
-    await page.getByRole("link", { name: "Cannot log in to my account" }).click();
+    const ticketLink = page.getByRole("link", { name: "Cannot log in to my account" });
+    await waitForInteractive(ticketLink);
+    await ticketLink.click();
 
     await page.getByRole("button", { name: /customer@example.com.*Customer/ }).click();
-    await expect(page.getByText("I can't log in, it says my password is wrong.")).toBeVisible();
+    const emailRegion = page.getByRole("region", { name: "Email", exact: true });
+    await expect(emailRegion.getByText("I can't log in, it says my password is wrong.")).toBeVisible();
     await expect(
-      page.getByText("Thanks for reaching out, let's reset your password.")
+      emailRegion.getByText("Thanks for reaching out, let's reset your password.")
     ).toBeVisible();
   } finally {
     await teardown();
@@ -155,7 +160,9 @@ test("the ticket thread shows Outlook delivery and reveals an edited reply's ori
     for (const label of ["Saved as draft in Outlook", "Sent from Outlook", "Sent", "Draft discarded"]) {
       await expect(page.getByText(label, { exact: true })).toBeVisible();
     }
-    await page.getByRole("button", { name: /Sent from Outlook/ }).click();
+    const sentFromOutlook = page.getByRole("button", { name: /Sent from Outlook/ });
+    await waitForInteractive(sentFromOutlook);
+    await sentFromOutlook.click();
     await expect(page.getByText("Final wording")).toBeVisible();
     await expect(page.getByText("Draft wording")).toBeHidden();
     await page.getByRole("button", { name: /Edited in Outlook.*Show original draft/ }).click();
@@ -221,7 +228,9 @@ test("an admin sees every ticket and can filter down to the unassigned queue", a
     await expect(page.getByRole("link", { name: "Already owned" })).toBeVisible();
     await expect(page.getByRole("link", { name: "Still in the queue" })).toBeVisible();
 
-    await page.getByRole("button", { name: "Filters" }).click();
+    const filters = page.getByRole("button", { name: "Filters" });
+    await waitForInteractive(filters);
+    await filters.click();
     await page.getByLabel("Assignment").selectOption("unassigned");
     await page.getByRole("button", { name: "Apply filters" }).click();
 
@@ -243,34 +252,39 @@ test("an admin can see mailbox badges and narrow the list by mailbox", async ({ 
     await page.goto("/dashboard/tickets");
     await expect(page.getByTestId("ticket-row").filter({ visible: true }).filter({ hasText: "Support mailbox ticket" }).getByTestId("ticket-mailbox")).toHaveText("support@example.com");
     await expect(page.getByTestId("ticket-row").filter({ visible: true }).filter({ hasText: "Personal mailbox ticket" }).getByTestId("ticket-mailbox")).toHaveText("personal@example.com");
-    await page.getByRole("button", { name: "Filters" }).click();
     const mailbox = page.getByRole("combobox", { name: "Mailbox", exact: true });
+    await waitForInteractive(mailbox);
     await mailbox.selectOption({ label: "personal@example.com" });
-    await page.getByRole("button", { name: "Apply filters" }).click();
     await expect(page).toHaveURL(/mailbox=/);
     await expect(page.getByRole("link", { name: "Personal mailbox ticket" })).toBeVisible();
     await expect(page.getByRole("link", { name: "Support mailbox ticket" })).toHaveCount(0);
     await page.getByRole("link", { name: "Personal mailbox ticket" }).click();
-    await expect(page.getByText("personal@example.com", { exact: true }).first()).toBeVisible();
+    await page.getByRole("button", { name: "Details", exact: true }).click();
+    const details = page.getByRole("complementary", { name: "Ticket details" });
+    await details.locator("summary").filter({ hasText: "Mailbox and source" }).click();
+    await expect(details.getByTestId("ticket-mailbox")).toHaveText("personal@example.com");
   } finally {
     await teardown();
   }
 });
 
-test("an admin assigns a ticket from the table and the agent then sees it", async ({ page }) => {
+test("an admin assigns a ticket from the list and the agent then sees it", async ({ page }) => {
   const { ticketIds, teardown } = await seedTickets([{ subject: "Needs an owner", assignTo: null }]);
 
   try {
     await signIn(page, adminEmail);
     await page.goto("/dashboard/tickets");
 
-    const row = page.getByRole("row").filter({ hasText: "Needs an owner" });
-    await row.getByRole("checkbox").check();
+    const row = page.getByTestId("ticket-row").filter({ hasText: "Needs an owner" });
+    const checkbox = row.getByRole("checkbox");
+    await waitForInteractive(checkbox);
+    await checkbox.check();
     await page.getByRole("button", { name: "Choose assignee" }).click();
     await page.getByPlaceholder("Search people...").fill(agentEmail);
     await page.getByRole("option", { name: agentEmail }).click();
     await page.getByRole("button", { name: "Assign", exact: true }).click();
-    await expect(row).toContainText(agentEmail);
+    await row.getByRole("link", { name: "Needs an owner" }).click();
+    await expect(page.getByRole("button", { name: `Assigned to ${agentEmail}. Change.` })).toBeVisible();
 
     // And the agent can now reach it, which is the point of assigning.
     await signIn(page, agentEmail);
@@ -281,7 +295,7 @@ test("an admin assigns a ticket from the table and the agent then sees it", asyn
   }
 });
 
-test("an admin sets a priority from Properties without disturbing the assignee", async ({ page }) => {
+test("an admin sets a priority from the reader without disturbing the assignee", async ({ page }) => {
   const agentId = await userIdFor(agentEmail);
   const { teardown } = await seedTickets([{ subject: "Needs triage", assignTo: agentId }]);
 
@@ -289,8 +303,10 @@ test("an admin sets a priority from Properties without disturbing the assignee",
     await signIn(page, adminEmail);
     await page.goto("/dashboard/tickets");
 
-    await page.getByRole("link", { name: "Needs triage" }).click();
-    const row = page.getByRole("complementary", { name: "Next step and ticket details" });
+    const ticketLink = page.getByRole("link", { name: "Needs triage" });
+    await waitForInteractive(ticketLink);
+    await ticketLink.click();
+    const row = page.getByRole("group", { name: "Ticket properties" });
     await row.getByRole("button", { name: "Set a priority" }).click();
     await page.getByPlaceholder("Search priority...").fill("Urgent");
     await page.getByRole("option", { name: "Urgent" }).click();
@@ -314,7 +330,12 @@ test("an agent cannot assign: the ticket page shows no assign control", async ({
     await signIn(page, agentEmail);
     await page.goto(`/dashboard/tickets/${ticketIds[0]}`);
 
+    const detailsButton = page.getByRole("button", { name: "Details", exact: true });
+    await waitForInteractive(detailsButton);
+    await detailsButton.click();
     await expect(page.getByRole("heading", { name: "Properties" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Assign this ticket" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /Assigned to .*Change/ })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Reassign" })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Assign" })).toHaveCount(0);
   } finally {
@@ -332,11 +353,13 @@ test("queued workflow state disables ticket actions", async ({ page }) => {
     await signIn(page, adminEmail);
     await page.goto(`/dashboard/tickets/${ticketId}`);
     await expect(page.getByRole("status").filter({ hasText: "Workflow queued" })).toBeVisible();
-    await page.getByRole("button", { name: "Write a reply" }).click();
+    await expect(page.getByRole("textbox", { name: "Manual reply" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Draft with agent" })).toBeDisabled();
     await expect(page.getByRole("button", { name: "Send", exact: true })).toBeDisabled();
     await expect(page.getByText("The workflow is drafting a reply right now; wait for the review or reject it first.").first()).toBeVisible();
-    await page.getByRole("button", { name: "Ticket actions" }).click();
+    const actions = page.getByRole("button", { name: "Ticket actions" });
+    await waitForInteractive(actions);
+    await actions.click();
     await expect(page.getByRole("menuitem", { name: /run workflow/i })).toHaveCount(0);
   } finally {
     await teardown();
@@ -382,7 +405,7 @@ test("responsive ticket screens and dashboard pages", async ({ page, baseURL }) 
       await page.setViewportSize(viewport);
       for (const theme of uiThemes) {
         await page.context().addCookies([{ name: "theme", value: theme, url: baseURL! }]);
-        await capturePage(page, "/dashboard/tickets?queue=all", "tickets", viewport, theme, "Tickets");
+        await capturePage(page, "/dashboard/tickets?queue=all", "tickets", viewport, theme, "All tickets");
         const phone = viewport.width === 390;
         const rows = page.getByTestId("ticket-row").filter({ visible: true });
         expect(await rows.count()).toBeGreaterThanOrEqual(2);
@@ -392,7 +415,27 @@ test("responsive ticket screens and dashboard pages", async ({ page, baseURL }) 
         }
         await capturePage(page, "/dashboard/tickets/" + reviewId, "ticket-review", viewport, theme, "Can't hear the avatar in my role play");
         await expect(page.getByTestId("approval-panel")).toBeVisible();
-        await expect(page.getByRole("button", { name: "Approve & save" })).toBeEnabled();
+        if (phone) {
+          await expect(page.getByRole("navigation", { name: "Dashboard tabs" })).toHaveCount(0);
+          const readReply = page.getByRole("button", { name: "Read the reply" });
+          await waitForInteractive(readReply);
+          await readReply.click();
+          const replySheet = page.getByRole("dialog", { name: "Your reply" });
+          await expect(replySheet).toHaveAttribute("data-side", "bottom");
+          await expect(replySheet.getByRole("textbox", { name: "Reply" })).toBeInViewport();
+          const toolbar = replySheet.getByRole("toolbar", { name: "Reply formatting" });
+          await expect(toolbar.getByRole("button", { name: "Bold" })).toBeVisible();
+          expect(await toolbar.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true);
+          await expect(replySheet.getByRole("button", { name: "Approve and save draft" })).toBeEnabled();
+          await page.keyboard.press("Escape");
+          await expect(replySheet).toBeHidden();
+        } else {
+          await page.setViewportSize({ width: viewport.width, height: 720 });
+          const approve = page.getByRole("button", { name: "Approve and save draft" });
+          await expect(approve).toBeEnabled();
+          await expect(approve).toBeInViewport();
+          await page.setViewportSize(viewport);
+        }
         if (phone) {
           await page.getByRole("button", { name: "Details" }).click();
           const details = page.getByRole("dialog", { name: "Ticket details" });
@@ -403,12 +446,17 @@ test("responsive ticket screens and dashboard pages", async ({ page, baseURL }) 
         }
         await capturePage(page, "/dashboard/tickets/" + openId, "ticket-open", viewport, theme, "How do I invite a teammate to my workspace?");
         await expect(page.getByTestId("approval-panel")).toHaveCount(0);
+        await expect(page.getByRole("textbox", { name: "Manual reply" })).toBeInViewport();
         if (phone) {
-          await page.getByRole("button", { name: "Reply", exact: true }).click();
-          const composer = page.getByRole("dialog", { name: "Reply to customer" });
-          await expect(composer.getByRole("textbox", { name: "Manual reply" })).toBeVisible();
-          await page.keyboard.press("Escape");
-          await expect(composer).toBeHidden();
+          await expect(page.getByRole("navigation", { name: "Dashboard tabs" })).toHaveCount(0);
+          const toolbar = page.getByRole("toolbar", { name: "Reply formatting" });
+          const bold = await toolbar.getByRole("button", { name: "Bold" }).boundingBox();
+          expect(bold?.width).toBeGreaterThanOrEqual(44);
+          expect(bold?.height).toBeGreaterThanOrEqual(44);
+          const backToInbox = page.getByRole("link", { name: "Back to inbox" });
+          await waitForInteractive(backToInbox);
+          await backToInbox.click();
+          await expect(page.getByRole("navigation", { name: "Dashboard tabs" })).toBeVisible();
         }
         for (const [path, name, heading] of [
           ["knowledge-base", "knowledge-base", "Knowledge base"],
@@ -426,6 +474,23 @@ test("responsive ticket screens and dashboard pages", async ({ page, baseURL }) 
   } finally {
     if (articleId) await db.delete(kbEntries).where(eq(kbEntries.id, articleId));
     await db.delete(ticketApprovals).where(eq(ticketApprovals.ticketId, reviewId));
+    await teardown();
+  }
+});
+
+test("the bold shortcut formats the reply without toggling the sidebar", async ({ page }) => {
+  const { ticketIds: [ticketId], teardown } = await seedTickets([{ subject: "Formatted reply", withMessages: true }]);
+  try {
+    await signIn(page, adminEmail);
+    await page.goto(`/dashboard/tickets/${ticketId}`);
+    const reply = page.getByRole("textbox", { name: "Manual reply" });
+    await reply.click();
+    await page.keyboard.press("Control+b");
+    await page.keyboard.type("Important");
+    await expect(reply.locator("strong")).toHaveText("Important");
+    await expect(page.getByRole("button", { name: "Bold", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator('[data-slot="sidebar"][data-state]').first()).toHaveAttribute("data-state", "expanded");
+  } finally {
     await teardown();
   }
 });

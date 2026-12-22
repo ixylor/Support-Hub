@@ -3,6 +3,8 @@ import { eq, sql } from "drizzle-orm";
 import { fromDrizzle } from "pg-boss";
 import { db } from "@/lib/db/client";
 import { workflowRuns } from "@/lib/db/schema";
+import { normalizeMailText } from "@/lib/mail/html-to-text";
+import { MAX_REPLY_TEXT, replyDocumentHasText, replyDocumentToHtml, replyDocumentToText, validateReplyDocument } from "@/lib/mail/reply-document";
 import { lockTicket } from "@/lib/tickets/locks";
 import { getActiveRun } from "@/lib/workflow/run-availability";
 import { auth } from "@/lib/auth/server";
@@ -72,7 +74,7 @@ export async function POST(
     return badRequest("Request body must be valid JSON.");
   }
 
-  const { decision, editedBody, feedback, overrideAction } = (body ?? {}) as Record<
+  const { decision, editedBody, document, feedback, overrideAction } = (body ?? {}) as Record<
     string,
     unknown
   >;
@@ -83,9 +85,16 @@ export async function POST(
   if (approval.kind === "send_email" && decision === "override") {
     return badRequest("Choose approve, edit, reject, or take over for a reply review.");
   }
-  if (decision === "edit" && (typeof editedBody !== "string" || editedBody.trim() === "")) {
+  const editedDocument = document === undefined ? null : validateReplyDocument(document);
+  if (document !== undefined && (!editedDocument || decision !== "edit" || approval.kind !== "send_email")) {
+    return badRequest("Invalid reply document.");
+  }
+  const editedText = editedDocument ? replyDocumentToText(editedDocument)
+    : typeof editedBody === "string" ? normalizeMailText(editedBody) : "";
+  if (decision === "edit" && (!editedText || (editedDocument && !replyDocumentHasText(editedDocument)))) {
     return badRequest("An edit requires the edited text.");
   }
+  if (decision === "edit" && editedText.length > MAX_REPLY_TEXT) return badRequest("Reply is too long.");
   if (
     decision === "reject_feedback" &&
     (typeof feedback !== "string" || feedback.trim() === "")
@@ -101,7 +110,8 @@ export async function POST(
 
   const verdict: Verdict = {
     decision: decision as ApprovalDecision,
-    editedBody: typeof editedBody === "string" && editedBody.trim() !== "" ? editedBody : null,
+    editedBody: editedText || null,
+    ...(editedDocument && { editedBodyHtml: replyDocumentToHtml(editedDocument) }),
     feedback: typeof feedback === "string" && feedback.trim() !== "" ? feedback : null,
     overrideAction:
       typeof overrideAction === "string" && overrideAction.trim() !== ""

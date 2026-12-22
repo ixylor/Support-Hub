@@ -2,11 +2,10 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { CoBrand } from "@/components/branding/co-brand";
+import { ImeldLogo } from "@/components/brand/imeld-logo";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { signIn } from "@/lib/auth/client";
 
 export default function LoginPage() {
@@ -29,51 +28,31 @@ export default function LoginPage() {
   }
 
   return (
-    <main className="relative flex min-h-screen items-center justify-center overflow-hidden bg-muted/30 p-4 sm:p-6">
-      <div className="pointer-events-none absolute -left-24 -top-24 size-72 rounded-full bg-primary/10 blur-3xl" />
-      <div className="pointer-events-none absolute -right-24 -bottom-24 size-72 rounded-full bg-primary/10 blur-3xl" />
-      <Card className="relative w-full max-w-md">
-        <CardHeader className="gap-4 border-b pb-6 text-center">
-          <CoBrand className="justify-center" />
-          <div>
-            <CardTitle className="text-xl">Welcome back</CardTitle>
-            <CardDescription className="mt-1">Sign in to your support workspace.</CardDescription>
-          </div>
-        </CardHeader>
-        <CardContent className="flex flex-col gap-4 pt-6">
-          <form className="flex flex-col gap-4" onSubmit={handleEmailSignIn}>
-            <div className="flex flex-col gap-2">
-              <Label htmlFor="email">Email</Label>
-              <Input
-                id="email"
-                type="email"
-                value={email}
-                onChange={(event) => setEmail(event.target.value)}
-                required
-              />
-            </div>
-            <div className="flex flex-col gap-2">
-              <Label htmlFor="password">Password</Label>
-              <Input
-                id="password"
-                type="password"
-                value={password}
-                onChange={(event) => setPassword(event.target.value)}
-                required
-              />
-            </div>
-            {error ? <p className="text-sm text-destructive">{error}</p> : null}
-            <Button type="submit">Sign in</Button>
-          </form>
-          <Button
-            type="button"
-            variant="outline"
-            onClick={() => signIn.social({ provider: "google", callbackURL: "/dashboard" })}
-          >
-            Continue with Google
-          </Button>
-        </CardContent>
-      </Card>
+    <main className="support-form grid min-h-svh md:grid-cols-[minmax(0,3fr)_minmax(0,4fr)]">
+      <div className="bg-sidebar px-[clamp(20px,4.5vw,64px)] py-8 text-sidebar-foreground">
+        <ImeldLogo className="h-8 w-auto" />
+        <h1 className="mt-[clamp(28px,7vh,64px)] text-[clamp(38px,4.6vw,60px)] leading-none font-black tracking-tight">Welcome back</h1>
+        <p className="mt-4 text-lg text-sidebar-muted">Sign in to your support workspace.</p>
+      </div>
+      <div className="mx-auto flex w-full max-w-md flex-col gap-5 px-5 py-10 md:py-24">
+        <form onSubmit={handleEmailSignIn} className="support-request">
+          <FieldGroup className="gap-5">
+            <Field className="gap-1.5">
+              <FieldLabel htmlFor="email">Email</FieldLabel>
+              <Input id="email" type="email" autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} required />
+            </Field>
+            <Field className="gap-1.5">
+              <FieldLabel htmlFor="password">Password</FieldLabel>
+              <Input id="password" type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} required />
+            </Field>
+            {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
+            <Button type="submit" size="lg">Sign in</Button>
+          </FieldGroup>
+        </form>
+        <Button type="button" variant="outline" size="lg" onClick={() => signIn.social({ provider: "google", callbackURL: "/dashboard" })}>
+          Continue with Google
+        </Button>
+      </div>
     </main>
   );
 }

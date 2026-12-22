@@ -149,11 +149,23 @@ describe("send node", () => {
 
     await sendNode(
       state(),
-      { decision: "edit", editedBody: "A warmer reply.", feedback: null, overrideAction: null, approvalId },
+      { decision: "edit", editedBody: "\n \n  A warmer reply.\n\n\n\tSupport  \n", feedback: null, overrideAction: null, approvalId },
       transport
     );
 
-    expect(transport.sent[0]).toMatchObject({ bodyText: "A warmer reply." });
+    expect(transport.sent[0]).toMatchObject({ bodyText: "  A warmer reply.\n\n\n\tSupport  " });
+  });
+
+  it("stores and reuses the receipt for a formatted edit", async () => {
+    const transport = fakeTransport();
+    const editedBodyHtml = "<p><strong>Updated reply.</strong></p>";
+    const verdict = { ...approve, approvalId, decision: "edit" as const, editedBody: "Updated reply.", editedBodyHtml };
+    const sent = await sendNode(state(), verdict, transport);
+    expect(await sendNode(state(), verdict, transport)).toEqual(sent);
+    expect(transport.sent).toHaveLength(1);
+    expect(transport.sent[0]).toMatchObject({ bodyText: "Updated reply.", bodyHtml: editedBodyHtml });
+    const [message] = await db.select().from(ticketMessages).where(eq(ticketMessages.id, sent.sentMessageId!));
+    expect(message).toMatchObject({ body: "Updated reply.", bodyHtml: editedBodyHtml });
   });
 
   it("does not prefix a subject that already says Re:", async () => {

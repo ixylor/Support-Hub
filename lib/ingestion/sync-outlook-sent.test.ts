@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { user } from "@/lib/auth/schema";
 import { db } from "@/lib/db/client";
 import { mailboxConnections, ticketApprovals, ticketMessages, ticketSendAttempts, tickets, workflowRuns } from "@/lib/db/schema";
+import { textToEmailHtml } from "@/lib/mail/text-to-html";
+import { replyDocumentToHtml, replyDocumentToText, validateReplyDocument } from "@/lib/mail/reply-document";
 import { getMailboxConnection, type MailboxConnection } from "@/lib/mailbox/connection";
 import { createTestUser } from "@/lib/test-helpers/users";
 import { pollMailboxOnce } from "./poll-mailbox";
@@ -13,12 +15,26 @@ const start = "2026-09-01T10:00:00.000Z";
 const sendTime = "2026-09-01T11:00:00.000Z";
 const later = "2026-09-01T12:00:00.000Z";
 const sentUrl = "https://graph.microsoft.com/v1.0/users/outlook-support%40example.test/mailFolders/sentitems/messages";
+const formattedReply = "  Hello,\n\n3. Open settings\n\t- Choose alerts\n4. Save\n\nThanks!";
+const replyDocument = validateReplyDocument({
+  type: "doc", content: [
+    { type: "paragraph", attrs: { indent: 2 }, content: [{ type: "text", text: "  Hello,", marks: [{ type: "bold" }] }] },
+    { type: "orderedList", attrs: { start: 3 }, content: [{
+      type: "listItem", content: [{ type: "paragraph", content: [{ type: "text", text: "Open settings", marks: [{ type: "underline" }] }] }],
+    }] },
+    { type: "blockquote", content: [{ type: "paragraph", content: [{ type: "text", text: "Thanks!", marks: [{ type: "italic" }] }] }] },
+  ],
+})!;
+const replyFormats = [
+  { name: "text", body: formattedReply, html: textToEmailHtml(formattedReply) },
+  { name: "formatted document", body: replyDocumentToText(replyDocument), html: replyDocumentToHtml(replyDocument) },
+];
 
 function sent(id: string, conversationId: string, sentDateTime = sendTime) {
   return {
     id, conversationId, sentDateTime, internetMessageId: "<" + id + "@example.test>",
     toRecipients: [{ emailAddress: { address: "customer@example.test" } }],
-    subject: "Re: Request", uniqueBody: { contentType: "text", content: "Edited reply\r\n\r\nThanks!" },
+    subject: "Re: Request", uniqueBody: { contentType: "html", content: "<p>Edited reply</p><p>&nbsp;</p><p>Thanks!</p>" },
     body: { contentType: "text", content: "The full reply and quoted history" },
   };
 }
@@ -87,7 +103,8 @@ describe("Outlook Sent Items polling", () => {
     expect(await pollMailboxOnce(support)).toMatchObject({ error: null, ingested: 0 });
     expect(await messages()).toMatchObject([{
       id: draft.id, delivery: "sent", sentVia: "outlook", sentAt: new Date(sendTime),
-      body: "Edited reply\n\nThanks!", draftBody: "Original draft", messageIdHeader: "<stable/id@example.test>",
+      body: "Edited reply\n\nThanks!", bodyHtml: sent("unused", "unused").uniqueBody.content,
+      draftBody: "Original draft", messageIdHeader: "<stable/id@example.test>",
     }]);
     const [receipt] = await db.select().from(ticketSendAttempts).where(eq(ticketSendAttempts.id, attempt.id));
     expect(receipt).toMatchObject({ messageId: draft.id, delivery: "sent", status: "sent", completedAt: new Date(sendTime) });
@@ -96,7 +113,25 @@ describe("Outlook Sent Items polling", () => {
     expect(await db.select().from(workflowRuns).where(eq(workflowRuns.ticketId, thread.id))).toEqual([]);
     const [url, request] = fetchMock.mock.calls[1];
     expect(new URL(String(url)).searchParams.get("$filter")).toBe("sentDateTime gt " + start);
-    expect(new Headers(request?.headers).get("prefer")).toBe('outlook.body-content-type="text", IdType="ImmutableId"');
+    expect(new Headers(request?.headers).get("prefer")).toBe('outlook.body-content-type="html", IdType="ImmutableId"');
+  });
+
+  it.each(replyFormats)("keeps the unedited $name draft text and records its sent HTML", async ({ body, html: originalHtml }) => {
+    const draft = await addDraft("unchanged");
+    await db.update(ticketMessages).set({ body }).where(eq(ticketMessages.id, draft.id));
+    const html = originalHtml.replace(' start="3"', "");
+    mockGraph([{ ...sent(draft.providerMessageId, thread.providerThreadId), uniqueBody: { contentType: "html", content: html } }]);
+    expect((await pollMailboxOnce(support)).error).toBeNull();
+    expect(await messages()).toMatchObject([{ id: draft.id, body, bodyHtml: html, draftBody: null, delivery: "sent" }]);
+  });
+
+  it("uses visible text only when the full message is the only available body", async () => {
+    mockGraph([{
+      ...sent("full-body", thread.providerThreadId), uniqueBody: undefined,
+      body: { contentType: "html", content: '<p>New reply</p><div id="divRplyFwdMsg">From: Support</div><p>Earlier reply</p>' },
+    }]);
+    expect((await pollMailboxOnce(support)).error).toBeNull();
+    expect(await messages()).toMatchObject([{ body: "New reply", bodyHtml: null }]);
   });
 
   it("matches the sole older legacy draft and replaces its provider ID", async () => {
@@ -155,7 +190,7 @@ describe("Outlook Sent Items polling", () => {
     expect((await pollMailboxOnce((await getMailboxConnection(support.id))!)).error).toBeNull();
     expect(await messages()).toMatchObject([{
       providerMessageId: "external", delivery: "sent", sentVia: "outlook", senderEmail: support.mailboxAddress,
-      workflowRequested: false,
+      workflowRequested: false, bodyHtml: sent("external", thread.providerThreadId).uniqueBody.content,
     }]);
     expect(await db.select().from(ticketMessages).where(eq(ticketMessages.ticketId, other.id))).toEqual([]);
     expect(await db.select().from(workflowRuns).where(inArray(workflowRuns.ticketId, [thread.id, other.id]))).toEqual([]);
@@ -163,12 +198,16 @@ describe("Outlook Sent Items polling", () => {
     expect(current.status).toBe("escalated");
   });
 
-  it("matches the receipt of a direct Support Hub send without duplicating it", async () => {
+  it.each(replyFormats)("matches a direct $name receipt without duplicating it", async ({ name, body, html }) => {
     const [direct] = await db.insert(ticketMessages).values({
-      ticketId: thread.id, direction: "outbound", senderEmail: support.mailboxAddress, body: "Edited reply\n\nThanks!",
+      ticketId: thread.id, direction: "outbound", senderEmail: support.mailboxAddress, body,
       delivery: "sent", sentVia: "support_hub", providerMessageId: "graph-sent-local", sentAt: new Date(sendTime),
     }).returning();
-    mockGraph([sent("actual-graph-id", thread.providerThreadId)]);
+    mockGraph([{
+      ...sent("actual-graph-id", thread.providerThreadId),
+      uniqueBody: name === "text" ? { contentType: "html", content: html } : undefined,
+      body: { contentType: "html", content: html + '<div id="divRplyFwdMsg">Earlier email</div>' },
+    }]);
     expect((await pollMailboxOnce(support)).error).toBeNull();
     expect(await messages()).toMatchObject([{ id: direct.id, providerMessageId: "actual-graph-id", sentVia: "support_hub" }]);
   });

@@ -132,6 +132,41 @@ describe("POST /api/tickets/[ticketId]/approvals/[approvalId]", () => {
     expect(mocks.enqueue).not.toHaveBeenCalled();
   });
 
+  it("keeps the reviewed reply's indentation and internal blank lines", async () => {
+    const response = await POST(
+      post({ decision: "edit", editedBody: "\n \n  Reviewed reply\n\n\n\tThanks!  \n" }),
+      context
+    );
+
+    expect(response.status).toBe(200);
+    expect(mocks.decideApproval).toHaveBeenCalledWith(
+      "a1", expect.objectContaining({ editedBody: "  Reviewed reply\n\n\n\tThanks!  " }), "user-1", expect.any(Object)
+    );
+  });
+
+  it("records both renderings of the edited document", async () => {
+    mocks.getApprovalForTicket.mockResolvedValueOnce({ id: "a1", kind: "send_email", status: "pending" });
+    const document = { type: "doc", content: [{
+      type: "paragraph", content: [{ type: "text", text: "Reviewed", marks: [{ type: "underline" }] }],
+    }] };
+    const response = await POST(post({ decision: "edit", editedBody: "Different text", document }), context);
+    expect(response.status).toBe(200);
+    expect(mocks.decideApproval).toHaveBeenCalledWith("a1", {
+      decision: "edit", editedBody: "Reviewed", feedback: null, overrideAction: null,
+      editedBodyHtml: expect.stringContaining("<u"),
+    }, "user-1", expect.any(Object));
+  });
+
+  it("rejects a hostile document even when edited text was supplied", async () => {
+    mocks.getApprovalForTicket.mockResolvedValueOnce({ id: "a1", kind: "send_email", status: "pending" });
+    const document = { type: "doc", content: [{
+      type: "paragraph", content: [{ type: "text", text: "Reviewed", marks: [{ type: "link", attrs: { href: "javascript:alert(1)" } }] }],
+    }] };
+    expect((await POST(post({ decision: "edit", editedBody: "Reviewed", document }), context)).status).toBe(400);
+    expect(mocks.decideApproval).not.toHaveBeenCalled();
+    expect(mocks.enqueue).not.toHaveBeenCalled();
+  });
+
   it("does not requeue an already-recorded matching verdict", async () => {
     mocks.getApprovalForTicket.mockResolvedValue({
       id: "a1",

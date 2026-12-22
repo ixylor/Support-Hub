@@ -15,17 +15,7 @@ export const STATUS_LABELS: Record<TicketStatus, string> = {
   escalated: "Escalated",
   resolved: "Resolved",
   waiting_on_customer: "Waiting on customer",
-  triaged_out: "Triaged out",
-};
-
-export const STATUS_VARIANTS: Record<TicketStatus, BadgeVariant> = {
-  new: "default",
-  pending_review: "secondary",
-  approved: "secondary",
-  escalated: "destructive",
-  resolved: "outline",
-  waiting_on_customer: "secondary",
-  triaged_out: "outline",
+  triaged_out: "No reply needed",
 };
 
 export const CATEGORY_LABELS = {
@@ -52,13 +42,13 @@ export const PRIORITY_VARIANTS: Record<TicketPriority, BadgeVariant> = {
 // Shared with the analytics status bars and the ticket-health chart so a
 // status always renders as the same colour everywhere it appears.
 export const STATUS_DOT_COLORS: Record<TicketStatus, string> = {
-  new: "bg-info",
-  pending_review: "bg-warning",
-  approved: "bg-success",
-  escalated: "bg-destructive",
-  resolved: "bg-muted-foreground",
-  waiting_on_customer: "bg-chart-4",
-  triaged_out: "bg-muted-foreground/50",
+  new: "bg-status-open-dot",
+  pending_review: "bg-status-review-dot",
+  approved: "bg-status-open-dot",
+  escalated: "bg-status-open-dot",
+  resolved: "bg-status-resolved-dot",
+  waiting_on_customer: "bg-status-waiting-dot",
+  triaged_out: "bg-status-filed-dot",
 };
 
 export const PRIORITIES = Object.keys(PRIORITY_LABELS) as TicketPriority[];

@@ -274,7 +274,7 @@ export async function* listSentMessages(
     pages.add(url);
     const response = await graphRequest(url, accessToken, "Sent Items list", {
       signal,
-      headers: { Prefer: 'outlook.body-content-type="text", ' + IMMUTABLE_ID_PREFER },
+      headers: { Prefer: 'outlook.body-content-type="html", ' + IMMUTABLE_ID_PREFER },
     });
     const page = await response.json() as { value: GraphSentMessage[]; "@odata.nextLink"?: string };
     for (const message of page.value) {

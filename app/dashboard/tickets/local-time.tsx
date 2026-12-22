@@ -26,25 +26,34 @@ const relativeSnapshot = () => Math.floor(Date.now() / TICK_MS) * TICK_MS;
 const staticSnapshot = () => 1;
 const serverSnapshot = () => 0;
 
-function compactTime(at: Date, now: number) {
-  const seconds = Math.max(0, (now - at.getTime()) / 1000);
-  if (seconds < 60) return "Now";
-  if (seconds < 3600) return Math.floor(seconds / 60) + "m";
-  if (seconds < 86400) return Math.floor(seconds / 3600) + "h";
-  return Math.floor(seconds / 86400) + "d";
+function activityTime(at: Date) {
+  return at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 }
 
-export function LocalTime({ at, relative = false, compact = false }: { at: Date; relative?: boolean; compact?: boolean }) {
+function calendarTime(at: Date, now: number) {
+  return at.toDateString() === new Date(now).toDateString() ? "Today, " + activityTime(at) : formatTicketTime(at);
+}
+
+export function LocalTime({ at, format = "full" }: { at: Date; format?: "full" | "activity" | "calendar" | "checked" }) {
+  const live = format === "checked" || format === "calendar";
   const now = useSyncExternalStore(
-    relative ? subscribeRelative : subscribeStatic,
-    relative ? relativeSnapshot : staticSnapshot,
+    live ? subscribeRelative : subscribeStatic,
+    live ? relativeSnapshot : staticSnapshot,
     serverSnapshot,
   );
-  const iso = at.toISOString();
   const full = now ? formatTicketTime(at) : undefined;
+  let label = full;
+  if (full && format === "checked") label = checkedTime(at, now);
+  if (full && format === "activity") label = activityTime(at);
+  if (full && format === "calendar") label = calendarTime(at, now);
   return (
-    <time className="tabular-nums" dateTime={iso} title={full} aria-label={full}>
-      {full && relative ? (compact ? compactTime(at, now) : formatTicketRelativeTime(at, now)) : full ?? "…"}
+    <time className="tabular-nums" dateTime={at.toISOString()} title={full} aria-label={full}>
+      {label ?? "…"}
     </time>
   );
+}
+
+function checkedTime(at: Date, now: number) {
+  const seconds = Math.max(0, Math.floor((now - at.getTime()) / 1000));
+  return seconds < 60 ? seconds + "s ago" : formatTicketRelativeTime(at, now);
 }

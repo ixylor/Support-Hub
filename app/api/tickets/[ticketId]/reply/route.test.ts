@@ -5,6 +5,7 @@ import { ticketApprovals, ticketMessages, ticketSendAttempts, tickets, workflowR
 import { addInboundMessage, createTestTicket } from "@/lib/test-helpers/tickets";
 import { createTestUser } from "@/lib/test-helpers/users";
 import { workflowThreadId } from "@/lib/workflow/run-availability";
+import { replyDocumentToHtml, validateReplyDocument } from "@/lib/mail/reply-document";
 import { POST as assign } from "../assign/route";
 import { POST as decide } from "../approvals/[approvalId]/route";
 import { PATCH } from "../route";
@@ -19,11 +20,11 @@ vi.mock("@/lib/jobs/after-response", () => ({ drainAfterResponse: vi.fn() }));
 let ticketId: string;
 let inboundId: string;
 const context = () => ({ params: Promise.resolve({ ticketId }) });
-function request(action: string, key?: string) {
+function request(action: string, key?: string, body = "Use the password reset link.", document?: unknown) {
   return new Request("http://localhost/reply", {
     method: "POST",
     headers: key ? { "Idempotency-Key": key } : undefined,
-    body: JSON.stringify({ action, body: "Use the password reset link." }),
+    body: JSON.stringify({ action, body, document }),
   });
 }
 
@@ -81,6 +82,44 @@ describe("ticket replies and review ordering", () => {
     expect((await POST(request("send", key), context())).status).toBe(502);
     expect((await POST(request("send", key), context())).status).toBe(502);
     expect(mocks.send).toHaveBeenCalledOnce();
+  });
+
+  it("sends and records the typed reply with only surrounding blank lines trimmed", async () => {
+    const typed = "  Here is the fix.\n\n\n\tThanks!  ";
+    mocks.send.mockResolvedValue({ providerMessageId: "formatted-manual-reply", messageIdHeader: null, delivery: "sent" });
+    expect((await POST(request("send", crypto.randomUUID(), "\n \n" + typed + "\n\t"), context())).status).toBe(200);
+    expect(mocks.send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ bodyText: typed }));
+    const [message] = await db.select().from(ticketMessages).where(eq(ticketMessages.providerMessageId, "formatted-manual-reply"));
+    expect(message.body).toBe(typed);
+  });
+
+  it("sends and stores server-rendered content even if the client text disagrees", async () => {
+    const document = validateReplyDocument({
+      type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Use the reset link.", marks: [{ type: "bold" }] }] }],
+    })!;
+    const bodyHtml = replyDocumentToHtml(document);
+    const key = crypto.randomUUID();
+    mocks.send.mockResolvedValue({ providerMessageId: "rich-manual-reply", messageIdHeader: null, delivery: "drafted" });
+    const responses = await Promise.all([
+      POST(request("send", key, "Different text", document), context()),
+      POST(request("send", key, "Different text", document), context()),
+    ]);
+    expect(responses.map((response) => response.status)).toEqual([200, 200]);
+    expect(mocks.send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ bodyText: "Use the reset link.", bodyHtml }));
+    const [message] = await db.select().from(ticketMessages).where(eq(ticketMessages.providerMessageId, "rich-manual-reply"));
+    expect(message).toMatchObject({ body: "Use the reset link.", bodyHtml, delivery: "drafted" });
+  });
+
+  it("rejects an invalid rich reply without claiming delivery", async () => {
+    const badDocument = { type: "doc", content: [{ type: "image", attrs: { src: "https://example.test" } }] };
+    expect((await POST(request("send", crypto.randomUUID(), "Fallback text", badDocument), context())).status).toBe(400);
+    expect(mocks.send).not.toHaveBeenCalled();
+    expect(await db.select().from(ticketSendAttempts).where(eq(ticketSendAttempts.ticketId, ticketId))).toEqual([]);
+  });
+
+  it.each([" \n\t", "a".repeat(20001)])("rejects blank and oversized replies", async (body) => {
+    expect((await POST(request("send", crypto.randomUUID(), body), context())).status).toBe(400);
+    expect(mocks.send).not.toHaveBeenCalled();
   });
 
   it("keeps the first web reply on its own ticket when the conversation id is already taken", async () => {

@@ -23,8 +23,13 @@ async function invoke(ticketId: string, thread: string, inboundId?: string, appr
       ? [approval]
       : await db.select().from(ticketApprovals).where(eq(ticketApprovals.id, saved.values.pendingApproval.id));
     if (decision?.decision && !decision.autoApprovedReason) {
-      const { decision: verdict, editedBody, feedback, overrideAction } = decision;
-      await compiled.invoke(new Command({ resume: { decision: verdict, editedBody, feedback, overrideAction } }), config);
+      const { decision: verdict, editedBody, feedback, overrideAction, proposal } = decision;
+      const editedBodyHtml = verdict === "edit" && proposal && typeof proposal === "object" &&
+        "editedBodyHtml" in proposal && typeof proposal.editedBodyHtml === "string" ? proposal.editedBodyHtml : undefined;
+      await compiled.invoke(new Command({ resume: {
+        decision: verdict, editedBody, feedback, overrideAction,
+        ...(editedBodyHtml !== undefined && { editedBodyHtml }),
+      } }), config);
       return;
     }
     if (inboundId && decision?.status === "superseded" && !decision.decision) {

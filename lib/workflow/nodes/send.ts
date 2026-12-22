@@ -1,6 +1,7 @@
 import { and, eq } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { mailboxConnections, ticketMessages, ticketSendAttempts, tickets } from "@/lib/db/schema";
+import { normalizeMailText } from "@/lib/mail/html-to-text";
 import type { MailTransport, SentMessage } from "@/lib/mail/transport";
 import { getMailTransport } from "@/lib/mail/transports";
 import { bindWebReplyThread, webReplySubject } from "@/lib/mail/web-reply";
@@ -95,7 +96,11 @@ export async function sendNode(
     return { sentMessageId: existingMessage?.id ?? null, delivery };
   }
 
-  const body = verdict.decision === "edit" && verdict.editedBody ? verdict.editedBody : state.outbound.body;
+  const edit = verdict.decision === "edit" && verdict.editedBody
+    ? verdict.editedBodyHtml === undefined ? normalizeMailText(verdict.editedBody) : verdict.editedBody
+    : "";
+  const body = edit || state.outbound.body;
+  const bodyHtml = edit ? verdict.editedBodyHtml : undefined;
   const [ticketThread] = await db
     .select({ mailboxConnectionId: tickets.mailboxConnectionId, providerThreadId: tickets.providerThreadId, source: tickets.source })
     .from(tickets)
@@ -131,6 +136,7 @@ export async function sendNode(
       to: state.requesterEmail,
       subject: web ? webReplySubject(state.ticketId, state.subject) : replySubject(state.subject),
       bodyText: body,
+      ...(bodyHtml !== undefined && { bodyHtml }),
       threadId: ticketThread.providerThreadId,
       ...(initialWebReply ? { initialWebReply: true } : {}),
       replyToProviderMessageId,
@@ -173,6 +179,7 @@ export async function sendNode(
       sentVia: "support_hub",
       senderEmail: ticketRow.mailboxAddress,
       body,
+      bodyHtml,
       providerMessageId: sent.providerMessageId,
       messageIdHeader: sent.messageIdHeader,
       inReplyToHeader: inReplyTo,

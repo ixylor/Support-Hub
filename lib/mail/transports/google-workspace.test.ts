@@ -25,7 +25,8 @@ it("creates a new Gmail conversation for a web request", async () => {
   expect(JSON.parse(fetchMock.mock.calls[0][1].body)).not.toHaveProperty("threadId");
 });
 
-it("sends plain text and HTML alternatives while preserving Gmail threading", async () => {
+it.each([undefined, "<p><strong>Custom reply</strong></p>"])(
+  "sends plain text and HTML alternatives while preserving threading (supplied HTML: %s)", async (bodyHtml) => {
   const fetchMock = vi.fn()
     .mockResolvedValueOnce(Response.json({ id: "sent" }))
     .mockResolvedValueOnce(Response.json({ payload: { headers: [{ name: "Message-ID", value: "<sent@example.com>" }] } }));
@@ -38,7 +39,7 @@ it("sends plain text and HTML alternatives while preserving Gmail threading", as
   };
   const bodyText = "1. Confirm a < b\n2) Continue";
   await expect(createGoogleWorkspaceTransport(mailbox).send({
-    to: "customer@example.com", subject: "Re: Help", bodyText, threadId: "thread",
+    to: "customer@example.com", subject: "Re: Help", bodyText, bodyHtml, threadId: "thread",
     inReplyTo: "<latest@example.com>", references: ["<first@example.com>", "<latest@example.com>"],
   })).resolves.toEqual({ providerMessageId: "sent", messageIdHeader: "<sent@example.com>", delivery: "sent" });
   const payload = JSON.parse(fetchMock.mock.calls[0][1].body);
@@ -52,7 +53,8 @@ it("sends plain text and HTML alternatives while preserving Gmail threading", as
   expect(plain).toContain("Content-Type: text/plain; charset=UTF-8\r\n");
   expect(Buffer.from(plain.split("\r\n\r\n")[1], "base64").toString("utf8")).toBe(bodyText);
   expect(html).toContain("Content-Type: text/html; charset=UTF-8\r\n");
-  expect(Buffer.from(html.split("\r\n\r\n")[1], "base64").toString("utf8"))
-    .toContain("<ol><li>Confirm a &lt; b</li><li>Continue</li></ol>");
+  const htmlBody = Buffer.from(html.split("\r\n\r\n")[1], "base64").toString("utf8");
+  if (bodyHtml) expect(htmlBody).toBe(bodyHtml);
+  else expect(htmlBody).toContain('<ol style="margin-top:0;margin-bottom:0"><li>Confirm a &lt; b</li><li>Continue</li></ol>');
   expect(closing).toBe("--\r\n");
 });

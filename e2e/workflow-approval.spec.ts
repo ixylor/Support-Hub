@@ -4,13 +4,16 @@ import { db } from "@/lib/db/client";
 import { user } from "@/lib/auth/schema";
 import { ticketApprovals, ticketMessages } from "@/lib/db/schema";
 import { seedTicketWithPendingSendApproval } from "./helpers/workflow";
+import { waitForInteractive } from "./helpers/ui";
 
 const adminEmail = "e2e-tickets-admin@example.com";
 const password = "correct-horse-battery-staple";
 
 async function signIn(page: import("@playwright/test").Page) {
   await page.goto("/login");
-  await page.getByLabel("Email").fill(adminEmail);
+  const emailInput = page.getByLabel("Email");
+  await waitForInteractive(emailInput);
+  await emailInput.fill(adminEmail);
   await page.getByLabel("Password").fill(password);
   await page.getByRole("button", { name: "Sign in" }).click();
   await page.waitForURL(/\/dashboard(?:\/setup)?$/);
@@ -29,17 +32,22 @@ test("a reviewer can edit a draft and sees why sending is unavailable", async ({
     await page.goto(`/dashboard/tickets/${ticketId}`);
 
     const panel = page.getByTestId("approval-panel");
-    await expect(panel).toContainText("Reset your password.");
-    await page.getByRole("button", { name: "Ticket actions" }).click();
+    const reply = panel.getByRole("textbox", { name: "Reply" });
+    await expect(reply).toContainText("Reset your password.");
+    const actions = page.getByRole("button", { name: "Ticket actions" });
+    await waitForInteractive(actions);
+    await actions.click();
     await expect(page.getByRole("menuitem", { name: /run workflow/i })).toHaveCount(0);
     await page.keyboard.press("Escape");
     await expect(panel).toBeVisible();
 
-    await panel.getByRole("button", { name: "Edit reply" }).click();
-    await panel
-      .getByRole("textbox", { name: "Reply" })
-      .fill("Try a password reset from the sign-in page.");
-    await expect(panel.getByRole("button", { name: "Approve & send", exact: true })).toBeDisabled();
+    await reply.press("Control+a");
+    await panel.getByRole("toolbar", { name: "Reply formatting" }).getByRole("button", { name: "Bold" }).click();
+    await expect(reply.locator("strong")).toHaveText("Reset your password.");
+    await expect(panel.getByRole("button", { name: "Send edited reply", exact: true })).toBeDisabled();
+    await reply.fill("Try a password reset from the sign-in page.");
+    await expect(reply).toHaveText("Try a password reset from the sign-in page.");
+    await expect(panel.getByRole("button", { name: "Send edited reply", exact: true })).toBeDisabled();
     await expect(panel).toContainText("The mailbox that received this ticket is disconnected.");
   } finally {
     await teardown();
@@ -54,7 +62,9 @@ test("rejecting requires a note", async ({ page }) => {
     await page.goto(`/dashboard/tickets/${ticketId}`);
 
     const panel = page.getByTestId("approval-panel");
-    await panel.getByRole("button", { name: "Reject with feedback" }).click();
+    const askForChanges = panel.getByRole("button", { name: "Ask for changes" });
+    await waitForInteractive(askForChanges);
+    await askForChanges.click();
     await expect(panel.getByRole("button", { name: "Send back" })).toBeDisabled();
     await expect(panel).toContainText("Add a note explaining what was wrong.");
   } finally {
@@ -82,14 +92,15 @@ test("renders HTML safely, keeps the draft across refresh intervals, and shows c
     await expect(iframe.contentFrame().getByText("Hidden history")).toHaveCount(0);
     await page.context().route("https://example.test/instructions", (route) => route.fulfill({ body: "Instructions page." }));
     const popup = page.waitForEvent("popup");
-    await page.getByRole("link", { name: "Instructions" }).click();
+    const instructionsLink = page.getByRole("link", { name: "Instructions" });
+    await waitForInteractive(instructionsLink);
+    await instructionsLink.click();
     const instructions = await popup;
     await expect(instructions).toHaveURL("https://example.test/instructions");
     await instructions.close();
     await page.getByRole("button", { name: "Show quoted text" }).click();
     await expect(page.frameLocator('iframe[title="Quoted email history"]').getByText("Hidden history")).toBeVisible();
 
-    await page.getByRole("button", { name: "Write a reply" }).click();
     const button = page.getByRole("button", { name: "Draft with agent" });
     let finishDraft!: () => void;
     const holdDraft = new Promise<void>((resolve) => { finishDraft = resolve; });
@@ -103,19 +114,20 @@ test("renders HTML safely, keeps the draft across refresh intervals, and shows c
     finishDraft();
 
     const reply = page.getByRole("textbox", { name: "Manual reply" });
-    await expect(reply).toHaveValue("A prepared draft.");
+    await expect(reply).toHaveText("A prepared draft.");
     await reply.fill("My unsent reply");
     const refreshes: string[] = [];
     page.on("request", (request) => {
       if (request.headers().rsc === "1" && request.url().includes(ticketId)) refreshes.push(request.url());
     });
     await page.clock.fastForward(16_000);
-    await expect(reply).toHaveValue("My unsent reply");
+    await expect(reply).toHaveText("My unsent reply");
     expect(refreshes).toEqual([]);
 
+    await page.getByRole("button", { name: "Details", exact: true }).click();
     await page.locator("summary").filter({ hasText: /^Activity$/ }).click();
     await expect(page.getByText(`Approved by ${reviewer.name}`, { exact: true })).toBeVisible();
-    await expect(reply).toHaveValue("My unsent reply");
+    await expect(reply).toHaveText("My unsent reply");
 
     await reply.clear();
     await page.getByRole("button", { name: "Set a priority" }).click();

@@ -5,6 +5,7 @@ import { db } from "@/lib/db/client";
 import { user } from "@/lib/auth/schema";
 import { kbEntries } from "@/lib/db/schema";
 import { knowledgeBaseReadiness } from "@/lib/kb/entries";
+import { waitForInteractive } from "./helpers/ui";
 
 const adminEmail = "e2e-kb-admin@example.com";
 const agentEmail = "e2e-kb-agent@example.com";
@@ -29,7 +30,9 @@ test.describe("knowledge base", () => {
 
   async function signIn(page: import("@playwright/test").Page, email: string) {
     await page.goto("/login");
-    await page.getByLabel("Email").fill(email);
+    const emailInput = page.getByLabel("Email");
+    await waitForInteractive(emailInput);
+    await emailInput.fill(email);
     await page.getByLabel("Password").fill(password);
     await page.getByRole("button", { name: "Sign in" }).click();
     await page.waitForURL("/dashboard");
@@ -68,7 +71,9 @@ test.describe("knowledge base", () => {
     await signIn(page, adminEmail);
     await page.goto("/dashboard/knowledge-base");
 
-    await page.getByRole("button", { name: "Knowledge base actions" }).click();
+    const actions = page.getByRole("button", { name: "Knowledge base actions" });
+    await waitForInteractive(actions);
+    await actions.click();
     await page.getByRole("menuitem", { name: "Test retrieval" }).click();
     const tagInput = page.getByRole("combobox", { name: "Filter by tags" });
     await tagInput.fill("warranty");
@@ -94,8 +99,14 @@ test.describe("knowledge base", () => {
     await page.goto("/dashboard/knowledge-base");
 
     const row = page.getByRole("row", { name: new RegExp(title) });
-    await row.getByRole("button", { name: "Actions" }).click();
+    const actions = row.getByRole("button", { name: "Actions" });
+    await waitForInteractive(actions);
+    await actions.click();
+    const contentResponse = page.waitForResponse((response) =>
+      response.url().includes("/api/kb/entries/") && response.request().method() === "GET"
+    );
     await page.getByRole("menuitem", { name: "View text" }).click();
+    await contentResponse;
 
     const dialog = page.getByRole("dialog");
     await expect(dialog).toBeVisible();
@@ -121,7 +132,9 @@ test.describe("knowledge base", () => {
     const row = page.getByRole("row", { name: new RegExp(title) });
     await expect(row).toBeVisible();
 
-    await row.getByRole("button", { name: "Actions" }).click();
+    const actions = row.getByRole("button", { name: "Actions" });
+    await waitForInteractive(actions);
+    await actions.click();
     await page.getByRole("menuitem", { name: "Delete" }).click();
     await page.getByRole("button", { name: "Delete article" }).click();
 

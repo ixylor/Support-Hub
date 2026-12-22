@@ -16,7 +16,7 @@ export function createMicrosoftGraphTransport(connection: MailboxConnection): Ma
           body: JSON.stringify({
             subject: message.subject,
             toRecipients: [{ emailAddress: { address: message.to } }],
-            body: { contentType: "HTML", content: textToEmailHtml(message.bodyText) },
+            body: { contentType: "HTML", content: message.bodyHtml ?? textToEmailHtml(message.bodyText) },
           }),
         });
         const draft = await response.json() as { id?: string; conversationId?: string; internetMessageId?: string };
@@ -48,7 +48,7 @@ export function createMicrosoftGraphTransport(connection: MailboxConnection): Ma
       const response = await graphRequest(graphMailboxUrl(connection.mailboxAddress, path), token, action, {
         method: "POST",
         headers: { "Content-Type": "application/json", Prefer: IMMUTABLE_ID_PREFER },
-        body: JSON.stringify({ comment: textToEmailHtml(message.bodyText) }),
+        body: JSON.stringify({ comment: message.bodyHtml ?? textToEmailHtml(message.bodyText) }),
       });
       if (action === "createReply") {
         const draft = await response.json() as { id?: string };

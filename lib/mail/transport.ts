@@ -2,6 +2,7 @@ export interface OutboundMessage {
   to: string;
   subject: string;
   bodyText: string;
+  bodyHtml?: string;
   initialWebReply?: boolean;
   // Provider-native conversation id when the mailbox supports it (Gmail).
   threadId?: string | null;

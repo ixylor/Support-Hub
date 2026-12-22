@@ -1,7 +1,14 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 
 export const uiViewports = [{ width: 390, height: 844 }, { width: 1280, height: 800 }];
 export const uiThemes = ["light", "dark"] as const;
+
+export async function waitForInteractive(control: Locator) {
+  await expect.poll(
+    () => control.evaluate((element) => Object.getOwnPropertyNames(element).some((key) => key.startsWith("__reactProps$"))),
+    { message: "Control did not become interactive" },
+  ).toBe(true);
+}
 
 export async function capturePage(
   page: Page, path: string, name: string, viewport: { width: number; height: number }, theme: typeof uiThemes[number], heading: string,
@@ -18,7 +25,7 @@ export async function capturePage(
     for (const width of [360, 768, 1024, 1440]) {
       await page.setViewportSize({ width, height: viewport.height });
       await expect.poll(noOverflow, { message: "Ticket list fits " + width + "px" }).toBe(true);
-      if (width >= 768) await expect(page.getByRole("table")).toBeVisible();
+      await expect(page.getByRole("region", { name: "Email list" }).getByRole("list", { name: "Tickets" }).first()).toBeVisible();
     }
     await page.setViewportSize(viewport);
   }

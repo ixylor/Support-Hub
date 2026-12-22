@@ -31,7 +31,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 800 
     try {
       await page.setViewportSize(viewport);
       await page.goto("/");
-      await expect(page.getByRole("heading", { name: "Imeld Support" })).toBeVisible();
+      await expect(page.getByRole("heading", { name: "Tell us what went wrong" })).toBeVisible();
       await expect(page.getByRole("link", { name: "Team sign in" })).toHaveAttribute("href", "/login");
       await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(viewport.width);
 
@@ -40,11 +40,17 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 800 
       await page.getByLabel("Organisation").fill("Example company");
       await page.getByLabel("Subject").fill("Help signing in");
       await page.getByLabel("Describe the issue").fill("I cannot sign in after resetting my password.");
-      await page.getByLabel("Category hint").selectOption("Access & login");
+      const access = page.getByRole("radio", { name: "Access & login" });
+      await access.check();
+      await access.focus();
+      await page.keyboard.press("ArrowRight");
+      await expect(page.getByRole("radio", { name: "Audio, avatar & connection" })).toBeChecked();
+      await page.keyboard.press("ArrowLeft");
+      await expect(access).toBeChecked();
       await expect.poll(() => page.locator('input[name="token"]').evaluate((input: HTMLInputElement) =>
         Date.now() - Number(input.value.split(".")[0]))).toBeGreaterThan(3100);
       await page.getByRole("button", { name: "Submit issue" }).click();
-      await expect(page.getByRole("heading", { name: "Request received" })).toBeFocused();
+      await expect(page.getByRole("heading", { name: "We have your message" })).toBeFocused();
       const [ticket] = await db.select().from(tickets).where(eq(tickets.requesterEmail, email));
       expect(ticket.source).toBe("web");
       await expect(page.getByText("Ticket reference")).toContainText(ticket.id.slice(0, 8).toUpperCase());

@@ -1,4 +1,4 @@
-"use client";
+﻿"use client";
 
 import { useEffect } from "react";
 import { useRouter } from "next/navigation";
@@ -11,7 +11,7 @@ export function LiveTicketRefresh() {
   useEffect(() => {
     const refreshWhenVisible = () => {
       const editing = document.querySelector(
-        '[data-pause-ticket-refresh], [data-slot="popover-content"][data-open], [data-slot="dialog-content"][data-open], [data-slot="alert-dialog-content"][data-open], [data-slot="select-content"][data-open]'
+        '[data-pause-ticket-refresh], [data-slot="popover-content"][data-open], [data-slot="dialog-content"][data-open], [data-slot="sheet-content"][data-open], [data-slot="alert-dialog-content"][data-open], [data-slot="select-content"][data-open]'
       );
       if (document.visibilityState === "visible" && !editing) router.refresh();
     };
@@ -27,3 +27,4 @@ export function LiveTicketRefresh() {
 
   return null;
 }
+

@@ -2,7 +2,8 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { CheckCircle2 } from "lucide-react";
+import { TicketStatusLabel } from "./ticket-labels";
+import { Check, ChevronDown } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -22,9 +23,7 @@ import {
   PRIORITIES,
   PRIORITY_LABELS,
   PRIORITY_VARIANTS,
-  STATUS_DOT_COLORS,
   STATUS_LABELS,
-  STATUS_VARIANTS,
   type TicketStatus,
 } from "@/lib/tickets/labels";
 import type { TicketAssignee, TicketPriority } from "@/lib/tickets/queries";
@@ -39,18 +38,6 @@ type AssignPayload = {
 
 type StatusPayload = { status: TicketStatus };
 
-function StatusBadge({ status, title }: { status: TicketStatus; title?: string }) {
-  return (
-    <Badge variant={STATUS_VARIANTS[status]} title={title}>
-      <span aria-hidden="true" className={cn("size-1.5 rounded-full", STATUS_DOT_COLORS[status])} />
-      {STATUS_LABELS[status]}
-    </Badge>
-  );
-}
-
-// Shared plumbing for both pickers: POST the one field that changed, then
-// let the server re-render the row. Fields left out are untouched, so
-// changing a priority can't clobber an assignee set from another tab.
 function useInlineAssign(ticketId: string) {
   const router = useRouter();
   const [saving, setSaving] = useState(false);
@@ -124,7 +111,7 @@ function useStatusUpdate(ticketId: string) {
 // A cell that looks like plain text until you hover it, the way GitHub's
 // sidebar fields do.
 const TRIGGER_CLASS =
-  "flex min-h-11 w-full items-center gap-1.5 rounded-sm px-2 py-1 text-left text-sm transition-colors hover:bg-muted focus-visible:bg-muted disabled:opacity-60";
+  "flex min-h-11 w-full items-center justify-between gap-2 rounded-lg border border-input bg-background px-3 py-1 text-left text-sm hover:bg-muted disabled:opacity-60 md:min-h-9";
 
 function FailureMark({ failed }: { failed: string | null }) {
   return failed ? <span role="alert" className="whitespace-normal text-xs text-destructive">{failed}</span> : null;
@@ -166,6 +153,7 @@ export function AssigneePicker({
           <span className={cn("truncate", !currentAssignee && "text-muted-foreground")}>
             {currentAssignee ? currentAssignee.name : "Unassigned"}
           </span>
+          <ChevronDown aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
           <FailureMark failed={failed} />
         </button>
       }
@@ -209,13 +197,12 @@ export function PriorityPicker({
           >
             {saving ? <Spinner className="size-3.5" /> : null}
             {currentPriority ? (
-              <Badge variant={PRIORITY_VARIANTS[currentPriority]}>
-                {PRIORITY_LABELS[currentPriority]}
-              </Badge>
+              <span>{PRIORITY_LABELS[currentPriority]} priority</span>
             ) : (
-              <span className="text-muted-foreground">&mdash;</span>
+              <span className="text-muted-foreground">No priority</span>
             )}
-            <FailureMark failed={failed} />
+            <ChevronDown aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+          <FailureMark failed={failed} />
           </button>
         }
       />
@@ -256,39 +243,15 @@ export function PriorityPicker({
 export function StatusPicker({
   ticketId,
   currentStatus,
-  isAdmin,
   blockedReason,
 }: {
   ticketId: string;
   currentStatus: TicketStatus;
-  isAdmin: boolean;
   blockedReason?: string;
 }) {
   const [open, setOpen] = useState(false);
   const { submit, saving, failed } = useStatusUpdate(ticketId);
   const statusOptions = allowedTicketStatuses(currentStatus);
-
-  if (!isAdmin) {
-    if (!statusOptions.includes("resolved")) {
-      return <StatusBadge status={currentStatus} />;
-    }
-    return (
-      <div className="flex flex-wrap items-center gap-2">
-        <StatusBadge status={currentStatus} />
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          disabled={saving} aria-busy={saving} data-pause-ticket-refresh={saving ? "" : undefined}
-          onClick={() => submit({ status: "resolved" })}
-        >
-          {saving ? <Spinner className="size-3.5" /> : <CheckCircle2 />}
-          Resolve ticket
-        </Button>
-        <FailureMark failed={failed} />
-      </div>
-    );
-  }
 
   async function choose(status: TicketStatus) {
     setOpen(false);
@@ -308,8 +271,9 @@ export function StatusPicker({
             aria-label={`Status ${STATUS_LABELS[currentStatus]}. Change.`}
             >
               {saving ? <Spinner className="size-3.5" /> : null}
-              <StatusBadge status={currentStatus} />
-              <FailureMark failed={failed} />
+              <TicketStatusLabel status={currentStatus} />
+              <ChevronDown aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+          <FailureMark failed={failed} />
             </button>
           }
         />
@@ -327,7 +291,7 @@ export function StatusPicker({
                     data-checked={status === currentStatus}
                     onSelect={() => choose(status)}
                   >
-                    <StatusBadge status={status} />
+                    <TicketStatusLabel status={status} />
                     {status === "resolved" ? (
                       <span className="ml-auto text-xs text-muted-foreground">Resolve ticket</span>
                     ) : null}
@@ -346,7 +310,7 @@ export function CategoryPicker({ ticketId, category }: { ticketId: string; categ
   const { submit, saving, failed } = useInlineAssign(ticketId);
   return (
     <div className="min-w-0">
-      <select aria-label="Category" className="min-h-11 w-full rounded-md border bg-background px-2 text-sm"
+      <select aria-label="Category" className="min-h-11 w-full rounded-lg border border-input bg-background px-3 text-sm md:min-h-9"
         value={category ?? ""} disabled={saving} data-pause-ticket-refresh={saving ? "" : undefined}
         onChange={(event) => submit({ category: (event.target.value || null) as keyof typeof CATEGORY_LABELS | null })}>
         <option value="">No category</option>
@@ -357,12 +321,20 @@ export function CategoryPicker({ ticketId, category }: { ticketId: string; categ
   );
 }
 
-export function ResolveTicket({ ticketId, reason }: { ticketId: string; reason?: string }) {
+export function TicketStatusAction({ ticketId, next, reason, children }: {
+  ticketId: string;
+  next: TicketStatus;
+  reason?: string;
+  children: React.ReactNode;
+}) {
   const { submit, saving, failed } = useStatusUpdate(ticketId);
   return (
     <>
-      <Button variant="outline" title={reason} disabled={saving || !!reason}
-        data-pause-ticket-refresh={saving ? "" : undefined} onClick={() => submit({ status: "resolved" })}>Resolve</Button>
+      <Button variant="outline" size="sm" title={reason} disabled={saving || !!reason} aria-busy={saving}
+        data-pause-ticket-refresh={saving ? "" : undefined} onClick={() => submit({ status: next })}>
+        {saving ? <Spinner /> : next === "resolved" ? <Check data-icon="inline-start" /> : null}
+        {children}
+      </Button>
       <FailureMark failed={failed} />
     </>
   );

@@ -5,6 +5,8 @@ import { db } from "@/lib/db/client";
 import { ticketApprovals, tickets, workflowRuns, workflowSettings } from "@/lib/db/schema";
 import { addInboundMessage, createTestTicket } from "@/lib/test-helpers/tickets";
 import { failExpiredWorkflowRun, resumeWorkflowRun, startWorkflowRun } from "./run";
+import { decideApproval } from "./approvals";
+import { createTestUser } from "@/lib/test-helpers/users";
 
 const invoke = vi.fn();
 const getState = vi.fn();
@@ -88,6 +90,23 @@ describe("workflow run jobs", () => {
     expect(config.configurable.thread_id).toBe(row.graphThreadId);
     const [consumed] = await db.select().from(ticketApprovals).where(eq(ticketApprovals.id, row.id));
     expect(consumed.status).toBe("superseded");
+  });
+
+  it("reuses the recorded HTML when a formatted approval resume is retried", async () => {
+    const row = await approval("pending");
+    const editedBodyHtml = '<p><strong>Reviewed reply</strong></p>';
+    await decideApproval(row.id, {
+      decision: "edit", editedBody: "Reviewed reply", editedBodyHtml, feedback: null, overrideAction: null,
+    }, await createTestUser());
+    getState.mockResolvedValue({ values: { pendingApproval: { id: row.id } }, next: ["gate_send_await"] });
+    invoke.mockRejectedValueOnce(new Error("Interrupted resume"));
+    await expect(resumeWorkflowRun(row.id, false)).rejects.toThrow("Interrupted resume");
+    await resumeWorkflowRun(row.id, false);
+    const [saved] = await db.select().from(ticketApprovals).where(eq(ticketApprovals.id, row.id));
+    expect(saved.proposal).toEqual({ body: "Draft", editedBodyHtml });
+    expect(invoke.mock.calls.map(([input]) => input.resume)).toEqual(Array.from({ length: 2 }, () => ({
+      decision: "edit", editedBody: "Reviewed reply", editedBodyHtml, feedback: null, overrideAction: null,
+    })));
   });
 
   it("does not resume pending, superseded, and missing approvals", async () => {

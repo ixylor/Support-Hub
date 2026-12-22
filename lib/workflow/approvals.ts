@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { ticketApprovals, tickets, workflowRuns } from "@/lib/db/schema";
 import { lockTicket, type TicketTransaction } from "@/lib/tickets/locks";
@@ -15,6 +15,7 @@ export type ApprovalDecision =
 export interface Verdict {
   decision: ApprovalDecision;
   editedBody: string | null;
+  editedBodyHtml?: string;
   feedback: string | null;
   overrideAction: string | null;
 }
@@ -192,6 +193,9 @@ export async function decideApproval(
       status: "decided",
       decision: verdict.decision,
       editedBody: verdict.editedBody,
+      ...(verdict.decision === "edit" && verdict.editedBodyHtml !== undefined && {
+        proposal: sql`${ticketApprovals.proposal} || ${JSON.stringify({ editedBodyHtml: verdict.editedBodyHtml })}::jsonb`,
+      }),
       feedback: verdict.feedback,
       overrideAction: verdict.overrideAction,
       decidedByUserId,

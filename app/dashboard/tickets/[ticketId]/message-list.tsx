@@ -2,7 +2,6 @@
 
 import { useSyncExternalStore } from "react";
 import { ChevronDownIcon, PaperclipIcon } from "lucide-react";
-import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import {
   Collapsible,
@@ -12,7 +11,7 @@ import {
 import { splitQuotedContent } from "@/lib/tickets/quote-trim";
 import { decodeHtmlEntities } from "@/lib/mail/html-to-text";
 import { decodeLegacyEmailText, splitEmailHtml } from "@/lib/mail/email-html";
-import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+import { TicketAvatar } from "../ticket-avatar";
 import type { TicketMessageWithAttachments } from "@/lib/tickets/queries";
 import { LocalTime } from "../local-time";
 import { EmailFrame } from "./email-frame";
@@ -78,7 +77,7 @@ function AttachmentItem({ attachment }: { attachment: MessageListAttachment }) {
   return (
     <a
       href={href}
-      className="flex items-center gap-1.5 text-sm text-foreground underline underline-offset-2 hover:text-primary"
+      className="flex items-center gap-1.5 text-sm text-foreground max-md:min-h-11 underline underline-offset-2 hover:text-primary"
     >
       <PaperclipIcon className="size-3.5 shrink-0 text-muted-foreground" />
       <span className="min-w-0 break-words">
@@ -91,7 +90,7 @@ function AttachmentItem({ attachment }: { attachment: MessageListAttachment }) {
 function MessageBody({ message }: { message: MessageListItem }) {
   const doc = useSyncExternalStore(subscribe, browserDocument, serverDocument);
   const inbound = message.direction === "inbound" && !message.isWebSubmission;
-  const html = doc && inbound && message.bodyHtml ? splitEmailHtml(message.bodyHtml, doc) : null;
+  const html = doc && !message.isWebSubmission && message.bodyHtml ? splitEmailHtml(message.bodyHtml, doc) : null;
   const text = inbound && !message.bodyHtml
     ? doc ? decodeLegacyEmailText(message.body, doc) : decodeHtmlEntities(message.body)
     : message.body;
@@ -99,7 +98,7 @@ function MessageBody({ message }: { message: MessageListItem }) {
     : inbound ? splitQuotedContent(text) : { visible: text, quoted: null };
   const renderBody = (value: string, history = false) => html?.visible
     ? <EmailFrame markup={value} title={history ? "Quoted email history" : `Email from ${message.senderEmail}`} />
-    : <p className="max-w-[70ch] whitespace-pre-wrap break-words text-sm leading-[1.6]">{value}</p>;
+    : <p className="max-w-[70ch] whitespace-pre-wrap break-words text-[15px] leading-[1.65]">{value}</p>;
   if (!quoted) return renderBody(visible);
 
   return (
@@ -124,20 +123,23 @@ export function MessageList({ messages }: { messages: MessageListItem[] }) {
     <div className="flex min-w-0 flex-col gap-4">
       {messages.length === 0 ? <p className="rounded-lg border p-6 text-sm text-muted-foreground">No messages yet.</p> : null}
       {messages.map((message, index) => (
-        <Card key={message.id} size="sm" className={message.direction === "outbound" ? "rounded-md gap-0 py-2.5 bg-primary/[.04] shadow-none" : "rounded-md gap-0 py-2.5 bg-card shadow-none"}>
+        <article key={message.id} className="border-b pb-4 last:border-0">
           <Collapsible defaultOpen={index === messages.length - 1}>
-          <CardHeader className="min-w-0"><CollapsibleTrigger className="group flex min-h-11 w-full min-w-0 flex-wrap items-center gap-2 text-left">
-            <Avatar><AvatarFallback>{message.senderEmail.slice(0, 2).toUpperCase()}</AvatarFallback></Avatar>
+          <CollapsibleTrigger className="group flex min-h-11 w-full min-w-0 flex-wrap items-center gap-3 text-left">
+            <TicketAvatar name={message.senderName} email={message.senderEmail} className="size-10 max-md:size-11" />
             <div className="min-w-0 flex-1">
-              <p className="break-words text-sm font-medium">
-                {message.senderName ? message.senderName + " · " : ""}{message.senderEmail}
+              <p className="break-words text-[15px] font-semibold">
+                {message.senderName || message.senderEmail}
               </p>
-              <p className="text-xs text-muted-foreground">{message.direction === "inbound" ? "Customer" : "Support"} · <LocalTime at={message.sentAt} /></p>
+              {message.senderName && <p className="break-all text-xs text-muted-foreground">{message.senderEmail}</p>}
+              <span className="sr-only">{message.direction === "inbound" ? "Customer" : "Support"}</span>
+              <p className="text-xs text-muted-foreground md:hidden"><LocalTime at={message.sentAt} format="calendar" /></p>
             </div>
+            <span className="hidden text-xs text-muted-foreground md:inline"><LocalTime at={message.sentAt} format="calendar" /></span>
             {message.direction === "outbound" ? <Badge variant="secondary" className="max-w-full whitespace-normal">{deliveryLabel(message)}</Badge> : null}
             <ChevronDownIcon className="size-4 shrink-0 text-muted-foreground group-data-[panel-open]:rotate-180" />
-          </CollapsibleTrigger></CardHeader>
-          <CollapsibleContent><CardContent className="pt-2 pb-1.5">
+          </CollapsibleTrigger>
+          <CollapsibleContent><div className="pt-3 pb-1.5 md:pl-[52px]">
             <MessageBody message={message} />
             {message.draftBody !== null && message.draftBody !== message.body ? (
               <Collapsible>
@@ -163,9 +165,9 @@ export function MessageList({ messages }: { messages: MessageListItem[] }) {
                 ))}
               </ul>
             ) : null}
-          </CardContent></CollapsibleContent>
+          </div></CollapsibleContent>
           </Collapsible>
-        </Card>
+        </article>
       ))}
     </div>
   );

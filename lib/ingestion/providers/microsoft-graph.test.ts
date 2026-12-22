@@ -80,7 +80,7 @@ describe("Microsoft Graph application mailbox", () => {
     const result = await microsoftGraphProvider.getNewMessages("test-token", startCursor, mailbox);
     expect(result.messages).toHaveLength(2);
     expect(result.messages[0]).toMatchObject({
-      bodyText: "Hello\n\nWorld",
+      bodyText: "Hello\n\nWorld  ",
       bodyHtml: null,
       senderEmail: "customer@example.com",
       messageIdHeader: "<m@example.com>",

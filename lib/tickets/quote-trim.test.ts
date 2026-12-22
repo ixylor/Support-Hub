@@ -2,6 +2,13 @@ import { describe, expect, it } from "vitest";
 import { splitQuotedContent } from "./quote-trim";
 
 describe("splitQuotedContent", () => {
+  it("preserves spacing ahead of a quote and can exclude history with no new text", () => {
+    const body = "\t  Reply  \n\n\n  More  ";
+    expect(splitQuotedContent(body + "\n\n> History").visible).toBe(body);
+    expect(splitQuotedContent("> History", { showQuoteOnly: false }).visible).toBe("");
+    expect(splitQuotedContent("> History").visible).toBe("> History");
+  });
+
   it("returns a plain message with no quoting untouched", () => {
     const body = [
       "Hi team,",

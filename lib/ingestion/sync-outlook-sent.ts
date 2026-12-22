@@ -1,7 +1,7 @@
 import { and, asc, between, desc, eq, isNull, like, lt, or, sql } from "drizzle-orm";
 import { db, lockDb } from "@/lib/db/client";
 import { mailboxConnections, ticketApprovals, ticketMessages, ticketSendAttempts, tickets } from "@/lib/db/schema";
-import { htmlToText, normalizeMailText } from "@/lib/mail/html-to-text";
+import { comparableMailText, htmlToText, normalizeMailText } from "@/lib/mail/html-to-text";
 import type { MailboxConnection } from "@/lib/mailbox/connection";
 import { lockReplyDelivery, lockTicket } from "@/lib/tickets/locks";
 import { splitQuotedContent } from "@/lib/tickets/quote-trim";
@@ -11,14 +11,15 @@ import { isMissingDraft, listSentMessages, MICROSOFT_MESSAGE_LIMIT, type GraphSe
 const HOUR_MS = 60 * 60 * 1000;
 const REPLY_RECEIPT_WINDOW_MS = 5 * 60 * 1000;
 
-function sentBody(message: GraphSentMessage): string {
-  const body = message.uniqueBody ?? message.body;
-  const text = body.contentType?.toLowerCase() === "html" ? htmlToText(body.content) : normalizeMailText(body.content);
-  return message.uniqueBody ? text : splitQuotedContent(text).visible;
-}
-
-function comparableText(body: string): string {
-  return body.replace(/\s+/g, " ").trim();
+function sentBody(message: GraphSentMessage) {
+  const { uniqueBody } = message;
+  const { contentType, content } = uniqueBody ?? message.body;
+  const isHtml = contentType?.toLowerCase() === "html";
+  const text = isHtml ? htmlToText(content, { stopAtQuotedHistory: !uniqueBody }) : normalizeMailText(content);
+  return {
+    body: uniqueBody ? text : splitQuotedContent(text, { showQuoteOnly: false }).visible,
+    bodyHtml: uniqueBody && isHtml ? content : null,
+  };
 }
 
 function sameMicrosoftMailbox(connection: MailboxConnection) {
@@ -52,7 +53,8 @@ async function recordSentMessage(connection: MailboxConnection, message: GraphSe
     if (existing && (existing.ticketId !== ticket.id || existing.direction !== "outbound" ||
         (existing.delivery !== "drafted" && existing.delivery !== "discarded"))) return;
 
-    const body = sentBody(message);
+    const { body, bodyHtml } = sentBody(message);
+    const comparison = comparableMailText(body);
     const outbound = and(eq(ticketMessages.ticketId, ticket.id), eq(ticketMessages.direction, "outbound"));
     let fromSupportHub: typeof ticketMessages.$inferSelect | undefined;
     // The direct reply action returns 202 without an ID. Match a recent local receipt
@@ -64,7 +66,7 @@ async function recordSentMessage(connection: MailboxConnection, message: GraphSe
         between(ticketMessages.sentAt, new Date(sentAt.getTime() - REPLY_RECEIPT_WINDOW_MS),
           new Date(sentAt.getTime() + REPLY_RECEIPT_WINDOW_MS)),
       ));
-      const matches = candidates.filter((candidate) => comparableText(candidate.body) === comparableText(body));
+      const matches = candidates.filter((candidate) => comparableMailText(candidate.body) === comparison);
       if (matches.length === 1) fromSupportHub = matches[0];
     }
 
@@ -82,14 +84,15 @@ async function recordSentMessage(connection: MailboxConnection, message: GraphSe
     if (!prior) {
       await tx.insert(ticketMessages).values({
         ticketId: ticket.id, direction: "outbound", delivery: "sent", sentVia: "outlook",
-        senderEmail: connection.mailboxAddress, body, sentAt, providerMessageId, messageIdHeader,
+        senderEmail: connection.mailboxAddress, body, bodyHtml, sentAt, providerMessageId, messageIdHeader,
       }).onConflictDoNothing({ target: ticketMessages.providerMessageId });
       return;
     }
 
-    const original = draft && normalizeMailText(draft.body) !== body ? draft.body : undefined;
+    const original = draft && comparableMailText(draft.body) !== comparison ? draft.body : undefined;
     await tx.update(ticketMessages).set({
       delivery: "sent", sentVia: draft ? "outlook" : "support_hub", sentAt, providerMessageId, messageIdHeader,
+      ...(draft && bodyHtml !== null ? { bodyHtml } : {}),
       ...(original !== undefined ? { body, draftBody: original } : {}),
     }).where(eq(ticketMessages.id, prior.id));
     await tx.update(ticketSendAttempts).set({

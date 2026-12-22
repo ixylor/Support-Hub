@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { waitForInteractive } from "./helpers/ui";
 
 const email = "e2e-agent@example.com";
 const password = "correct-horse-battery-staple";
@@ -19,7 +20,9 @@ test.beforeAll(async ({ baseURL }) => {
 
 test("signs in with email and password and reaches the dashboard", async ({ page }) => {
   await page.goto("/login");
-  await page.getByLabel("Email").fill(email);
+  const emailInput = page.getByLabel("Email");
+  await waitForInteractive(emailInput);
+  await emailInput.fill(email);
   await page.getByLabel("Password").fill(password);
   await page.getByRole("button", { name: "Sign in" }).click();
 

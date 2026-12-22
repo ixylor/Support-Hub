@@ -1,3 +1,5 @@
+import { normalizeMailText } from "@/lib/mail/html-to-text";
+
 // Heuristically separates the "new" part of an email reply body from the
 // quoted history (and trailing signature) that most mail clients append.
 // This is display-only: it never touches what is stored in the database,
@@ -70,7 +72,7 @@ function isCutLine(lines: string[], index: number): boolean {
  * message that is entirely quoted (a bare forward) is shown in full rather
  * than collapsed to a blank card.
  */
-export function splitQuotedContent(body: string): QuoteSplitResult {
+export function splitQuotedContent(body: string, { showQuoteOnly = true } = {}): QuoteSplitResult {
   const lines = body.split(/\r\n|\r|\n/);
   if (lines.length === 1) {
     // Older imports flattened paragraph and header boundaries.
@@ -100,14 +102,14 @@ export function splitQuotedContent(body: string): QuoteSplitResult {
   const visibleLines = lines.slice(0, cutIndex);
   const quotedLines = lines.slice(cutIndex);
 
-  if (visibleLines.every((line) => line.trim() === "")) {
+  if (showQuoteOnly && visibleLines.every((line) => line.trim() === "")) {
     // Nothing but the quoted/boilerplate portion — showing that beats
     // showing an empty card.
     return { visible: body, quoted: null };
   }
 
   return {
-    visible: visibleLines.join("\n").trimEnd(),
+    visible: normalizeMailText(visibleLines.join("\n")),
     quoted: quotedLines.join("\n"),
   };
 }

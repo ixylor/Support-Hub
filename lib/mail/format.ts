@@ -25,7 +25,7 @@ export function normalizeEmailBody(body: string): string {
 
     if (LIST_ITEM.test(line)) {
       flushProse();
-      list.push(line);
+      list.push((rawLine.match(/^[\t ]*/)?.[0] ?? "") + line);
     } else if (list.length > 0) {
       // A wrapped list item continues the previous bullet instead of
       // becoming a new paragraph.
@@ -37,5 +37,5 @@ export function normalizeEmailBody(body: string): string {
 
   flushProse();
   flushList();
-  return paragraphs.join("\n\n").trim();
+  return paragraphs.join("\n\n");
 }

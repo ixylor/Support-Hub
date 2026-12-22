@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { decodeLegacyEmailText, emailDocument, EMAIL_CSP, splitEmailHtml } from "./email-html";
 
 describe("email HTML", () => {
@@ -31,6 +31,56 @@ describe("email HTML", () => {
     expect(splitEmailHtml("<blockquote><p>Original message</p></blockquote>", document)).toEqual({
       visible: "<blockquote><p>Original message</p></blockquote>", quoted: null,
     });
+  });
+
+  it("applies message styles in cascade order before separating quoted history", () => {
+    const html = '<style>p.MsoNormal { margin:0cm; color:blue; text-indent:2em } p { color:orange } ' +
+      '.thread > p { color:green } ul, ol { list-style-position:inside; list-style-type:square }</style>' +
+      '<style>p.MsoNormal { color:purple } .tabs { tab-size:4 }</style>' +
+      '<div class="thread"><p class="MsoNormal tabs" style="color:red">First</p></div>' +
+      '<blockquote><p class="MsoNormal">Earlier</p></blockquote>' +
+      '<ol start="7" type="a" reversed><li value="9">Item</li></ol><p start="5" type="a" value="3" reversed>Last</p>';
+    const { visible, quoted } = splitEmailHtml(html, document);
+    const template = document.createElement("template");
+    template.innerHTML = visible + quoted;
+    const [first, last, earlier] = template.content.querySelectorAll("p");
+    expect(first.style.margin).toMatch(/^0(?:cm|px)?$/);
+    expect(first.style.textIndent).toBe("2em");
+    expect(first.style.color).toBe("red");
+    expect(first.style.getPropertyValue("tab-size")).toBe("4");
+    expect(earlier.style.color).toBe("purple");
+    expect(last.getAttributeNames()).toEqual(["style"]);
+    expect(template.content.querySelector("ol")?.outerHTML).toContain('start="7" type="a" reversed=""');
+    expect(template.content.querySelector("ol")?.style.listStylePosition).toBe("inside");
+    expect(template.content.querySelector("ol")?.style.listStyleType).toBe("square");
+    expect(template.content.querySelector("li")?.getAttribute("value")).toBe("9");
+  });
+
+  it("discards at-rules, pseudo selectors, invalid selectors and resource values", () => {
+    const result = splitEmailHtml(
+      '<style>@import "https://example.test/import"; @font-face {font-family:x;src:url(https://example.test/font)} ' +
+      '@media all {p {color:red}} p:hover {color:orange} p > > span {color:yellow} ' +
+      'p {font-family:url(https://example.test/font);background-image:url(https://example.test/bg);position:fixed;color:green}</style>' +
+      '<p><span>Hello</span></p>', document);
+    expect(result.visible).toBe('<p style="color: green;"><span>Hello</span></p>');
+  });
+
+  it.each([
+    " ".repeat(65537) + "p { color:red }",
+    "p { color:red }".repeat(257),
+  ])("limits stylesheet parsing and application", (css) => {
+    expect(splitEmailHtml('<style>' + css + '</style><p style="color:blue">Hello</p>', document).visible)
+      .toBe('<p style="color: blue;">Hello</p>');
+  });
+
+  it("keeps safe inline styles if the stylesheet parser is unavailable", () => {
+    const parser = vi.spyOn(CSSStyleSheet.prototype, "replaceSync").mockImplementation(() => { throw new Error("Unavailable"); });
+    try {
+      expect(splitEmailHtml('<style>p {color:red}</style><p style="text-indent:1em">Hi</p>', document).visible)
+        .toBe('<p style="text-indent: 1em;">Hi</p>');
+    } finally {
+      parser.mockRestore();
+    }
   });
 
   it("removes active content and unsafe URLs from the measured and framed markup", () => {

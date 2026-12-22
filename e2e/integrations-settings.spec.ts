@@ -2,7 +2,7 @@ import { test, expect } from "@playwright/test";
 import { eq } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { mailboxConnections } from "@/lib/db/schema";
-import { capturePage, uiViewports, uiThemes } from "./helpers/ui";
+import { capturePage, uiViewports, uiThemes, waitForInteractive } from "./helpers/ui";
 import { user } from "@/lib/auth/schema";
 
 const adminEmail = "e2e-integrations-admin@example.com";
@@ -25,7 +25,9 @@ test.beforeAll(async ({ baseURL }) => {
 
 async function signIn(page: import("@playwright/test").Page, email: string) {
   await page.goto("/login");
-  await page.getByLabel("Email").fill(email);
+  const emailInput = page.getByLabel("Email");
+  await waitForInteractive(emailInput);
+  await emailInput.fill(email);
   await page.getByLabel("Password").fill(password);
   await page.getByRole("button", { name: "Sign in" }).click();
   // Wait for the post-sign-in redirect to complete before the caller navigates

@@ -33,7 +33,7 @@ function encodeRawMessage(message: OutboundMessage): string {
   const raw = [
     ...headers, "",
     "--" + boundary, mimePart("text/plain", message.bodyText),
-    "--" + boundary, mimePart("text/html", textToEmailHtml(message.bodyText)),
+    "--" + boundary, mimePart("text/html", message.bodyHtml ?? textToEmailHtml(message.bodyText)),
     "--" + boundary + "--", "",
   ].join("\r\n");
   return Buffer.from(raw, "utf8")
