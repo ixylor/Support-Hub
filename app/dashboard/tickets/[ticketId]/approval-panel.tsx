@@ -3,6 +3,7 @@
 import { ReplyRecipientFields, ReplyRecipientWarning, useReplyRecipients } from "./reply-recipients";
 
 import { useId, useState } from "react";
+import { ChevronDown, ChevronUp } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { Sheet, SheetClose, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
@@ -52,8 +53,10 @@ export function ApprovalPanel({
 }) {
   const { beginWork, processing } = useTicketActivity();
   const helpId = useId();
+  const contentId = useId();
   const mobile = useIsMobile();
   const [sheetOpen, setSheetOpen] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const [document, setDocument] = useState(() => replyDocumentFromText(proposal.body ?? ""));
   const [note, setNote] = useState("");
@@ -216,9 +219,16 @@ export function ApprovalPanel({
       className={cn("approval-dock min-h-0 min-w-0 flex-col border-t border-tint-border bg-tint max-md:pb-[env(safe-area-inset-bottom)] md:mx-6 md:mb-5 md:overflow-hidden md:rounded-xl md:border md:bg-background md:shadow-[0_7px_24px_-12px_var(--tint-border)]", busy && work ? "hidden" : "flex")}>
       <div className="flex min-w-0 shrink-0 flex-wrap items-center justify-between gap-x-2 bg-tint px-4 py-2.5 text-tint-ink md:px-5">
         <h2 className="font-heading text-lg font-extrabold">{heading}</h2>
-        <span className="text-xs tabular-nums">{confidenceLabel}</span>
+        <div className="flex items-center gap-2">
+          <span className="text-xs tabular-nums">{confidenceLabel}</span>
+          <Button type="button" variant="ghost" size="sm" className="gap-1 px-2" aria-expanded={!collapsed} aria-controls={contentId}
+            onClick={() => setCollapsed(!collapsed)}>
+            {collapsed ? <ChevronUp aria-hidden="true" className="size-4" /> : <ChevronDown aria-hidden="true" className="size-4" />}
+            {collapsed ? "Expand" : "Minimize"}
+          </Button>
+        </div>
       </div>
-      <div className="flex min-h-0 min-w-0 flex-col gap-2.5 px-4 pb-4 md:px-5 md:pt-2.5">
+      <div id={contentId} hidden={collapsed} className={cn("min-h-0 min-w-0 flex-col gap-2.5 px-4 pb-4 md:px-5 md:pt-2.5", collapsed ? "hidden" : "flex")}>
         <div className="min-h-0 overflow-y-auto overscroll-contain">{details}</div>
         {recipientWarning}
         {controls}

@@ -89,6 +89,20 @@ describe.each([
   });
 });
 
+it("collapses and expands the edited reply without losing it", async () => {
+  renderReply(false);
+  const body = await screen.findByRole("textbox", { name: "Reply" });
+  const { editor } = body as HTMLElement & { editor: Editor };
+  act(() => { editor.commands.setContent(replyDocumentFromText(revised)); });
+  const toggle = screen.getByRole("button", { name: "Minimize" });
+  fireEvent.click(toggle);
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  expect(screen.queryByRole("button", { name: "Send edited reply" })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Expand" }));
+  expect(screen.getByRole("textbox", { name: "Reply" })).toHaveTextContent("allow sound in your browser settings.");
+  expect(screen.getByRole("button", { name: "Send edited reply" })).toBeVisible();
+});
+
 it("shows the optimistic saving step and restores the edited reply after failure", async () => {
   let respond!: (response: Response) => void;
   renderReply(true, new Promise((resolve) => { respond = resolve; }));
