@@ -1,8 +1,10 @@
 "use client";
 
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ChevronDownIcon, PaperclipIcon } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { CustomerNotIncludedBadge, RecipientBadge } from "@/components/recipient-badge";
 import {
   Collapsible,
   CollapsibleContent,
@@ -12,6 +14,7 @@ import { splitQuotedContent } from "@/lib/tickets/quote-trim";
 import { decodeHtmlEntities } from "@/lib/mail/html-to-text";
 import { decodeLegacyEmailText, emailPictureIds, renderEmailPictures, splitEmailHtml } from "@/lib/mail/email-html";
 import { MAX_MESSAGE_PICTURES, mediaType, RASTER_IMAGE_TYPES } from "@/lib/mail/inline-picture";
+import { includesRecipient, type ReplyRecipients } from "@/lib/mail/recipients";
 import { TicketAvatar } from "../ticket-avatar";
 import type { TicketMessageWithAttachments } from "@/lib/tickets/queries";
 import { LocalTime } from "../local-time";
@@ -29,7 +32,7 @@ export type MessageListAttachment = {
   sizeBytes: number;
 };
 
-export type MessageListItem = TicketMessageWithAttachments;
+export type MessageListItem = Omit<TicketMessageWithAttachments, "recipients"> & { recipients?: ReplyRecipients | null };
 
 function deliveryLabel(message: MessageListItem): string {
   if (message.direction === "inbound") return "Received";
@@ -177,7 +180,42 @@ function MessageContent({ message }: { message: MessageListItem }) {
   );
 }
 
-function MessageArticle({ message, defaultOpen }: { message: MessageListItem; defaultOpen: boolean }) {
+type RecipientContext = { customer: string; mailboxAddress: string };
+
+function MessageRecipients({ message, recipients, customer, mailboxAddress }: RecipientContext & {
+  message: MessageListItem;
+  recipients: ReplyRecipients;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const people = (["to", "cc"] as const).flatMap((line) => recipients[line]
+    .map((person, index) => ({ person, line, label: index === 0 ? (line === "to" ? "To" : "Cc") : undefined })));
+  const warn = message.direction === "outbound" && message.delivery !== "discarded" && !includesRecipient(recipients, customer);
+  if (!people.length && !warn) return null;
+
+  const overflow = people.length > 4 ? people.length - 3 : 0;
+  const badge = ({ person, line, label }: (typeof people)[number]) => (
+    <span key={line + person.address} className="inline-flex min-w-0 max-w-full items-center gap-1">
+      {label && <span className="text-xs text-muted-foreground">{label}</span>}
+      <RecipientBadge person={person} customer={customer} mailboxAddress={mailboxAddress} />
+    </span>
+  );
+  return <div role="group" aria-label="Message recipients" className="mt-1.5 flex flex-wrap items-center gap-1.5 md:ml-[52px]">
+    {people.slice(0, overflow ? 3 : undefined).map(badge)}
+    {overflow > 0 && <Button type="button" variant="ghost" size="xs"
+      aria-expanded={expanded} aria-label={expanded ? "Show fewer recipients" : `Show ${overflow} more recipients`}
+      onClick={() => setExpanded((visible) => !visible)}>
+      {expanded ? "Show less" : `+${overflow}`}
+    </Button>}
+    {expanded && people.slice(3).map(badge)}
+    {warn && <CustomerNotIncludedBadge />}
+  </div>;
+}
+
+function MessageArticle({ message, recipients, defaultOpen, ...context }: RecipientContext & {
+  message: MessageListItem;
+  recipients?: ReplyRecipients | null;
+  defaultOpen: boolean;
+}) {
   const [open, setOpen] = useState(defaultOpen);
   return (
     <article className="border-b pb-4 last:border-0">
@@ -194,17 +232,35 @@ function MessageArticle({ message, defaultOpen }: { message: MessageListItem; de
           {message.direction === "outbound" && <Badge variant="secondary" className="max-w-full whitespace-normal">{deliveryLabel(message)}</Badge>}
           <ChevronDownIcon className="size-4 shrink-0 text-muted-foreground group-data-[panel-open]:rotate-180" />
         </CollapsibleTrigger>
+        {recipients && <MessageRecipients message={message} recipients={recipients} {...context} />}
         <CollapsibleContent>{open && <MessageContent message={message} />}</CollapsibleContent>
       </Collapsible>
     </article>
   );
 }
 
-export function MessageList({ messages }: { messages: MessageListItem[] }) {
+export function MessageList({ messages, ticketId, canBackfill, ...context }: RecipientContext & {
+  messages: MessageListItem[];
+  ticketId: string;
+  canBackfill?: boolean;
+}) {
+  const request = useRef<Promise<Record<string, ReplyRecipients>> | null>(null);
+  const [backfilled, setBackfilled] = useState<Record<string, ReplyRecipients>>({});
+  useEffect(() => {
+    if (!canBackfill) return;
+    let active = true;
+    request.current ??= fetch("/api/tickets/" + ticketId + "/recipients", { method: "POST" })
+      .then((response) => response.ok ? response.json() : {}).catch(() => ({}));
+    void request.current.then((recipients) => {
+      if (active) setBackfilled(recipients);
+    });
+    return () => { active = false; };
+  }, [canBackfill, ticketId]);
   return (
     <div className="flex min-w-0 flex-col gap-4">
       {messages.length === 0 && <p className="rounded-lg border p-6 text-sm text-muted-foreground">No messages yet.</p>}
-      {messages.map((message, index) => <MessageArticle key={message.id} message={message} defaultOpen={index === messages.length - 1} />)}
+      {messages.map((message, index) => <MessageArticle key={message.id} message={message}
+        recipients={message.recipients ?? backfilled[message.id]} defaultOpen={index === messages.length - 1} {...context} />)}
     </div>
   );
 }

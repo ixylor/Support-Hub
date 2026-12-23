@@ -7,6 +7,7 @@ import { SignInIllustration } from "@/components/brand/illustrations";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { parseTicketNumber, ticketNumberPath } from "@/lib/tickets/reference";
 import { signIn } from "@/lib/auth/client";
 
 function GoogleSignInError() {
@@ -22,7 +23,9 @@ function GoogleSignInError() {
   );
 }
 
-export default function LoginPage() {
+function LoginForm() {
+  const number = parseTicketNumber(useSearchParams().get("ticket") ?? "");
+  const destination = number === null ? "/dashboard" : ticketNumberPath(number);
   const router = useRouter();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -38,7 +41,7 @@ export default function LoginPage() {
       return;
     }
 
-    router.push("/dashboard");
+    router.push(destination);
   }
 
   return (
@@ -67,10 +70,14 @@ export default function LoginPage() {
         <Suspense fallback={null}>
           <GoogleSignInError />
         </Suspense>
-        <Button type="button" variant="outline" size="lg" onClick={() => signIn.social({ provider: "google", callbackURL: "/dashboard", errorCallbackURL: "/login" })}>
+        <Button type="button" variant="outline" size="lg" onClick={() => signIn.social({ provider: "google", callbackURL: destination, errorCallbackURL: number === null ? "/login" : "/login?ticket=" + number })}>
           Continue with Google
         </Button>
       </div>
     </main>
   );
+}
+
+export default function LoginPage() {
+  return <Suspense fallback={null}><LoginForm /></Suspense>;
 }

@@ -212,6 +212,37 @@ describe("Outlook Sent Items polling", () => {
     expect(await messages()).toMatchObject([{ id: direct.id, providerMessageId: "actual-graph-id", sentVia: "support_hub" }]);
   });
 
+  it("settles an uncertain send by immutable id when several people received it", async () => {
+    const [attempt] = await db.insert(ticketSendAttempts).values({
+      ticketId: thread.id, idempotencyKey: crypto.randomUUID(), status: "failed", providerMessageId: "uncertain-id",
+    }).returning();
+    mockGraph([{
+      ...sent("uncertain-id", thread.providerThreadId),
+      ccRecipients: [{ emailAddress: { address: "copy@example.test", name: "Copy" } }],
+    }]);
+    expect((await pollMailboxOnce(support)).error).toBeNull();
+    const [message] = await messages();
+    expect(message).toMatchObject({
+      providerMessageId: "uncertain-id", sentVia: "support_hub",
+      recipients: { cc: [{ address: "copy@example.test", name: "Copy" }] },
+    });
+    const [settled] = await db.select().from(ticketSendAttempts).where(eq(ticketSendAttempts.id, attempt.id));
+    expect(settled).toMatchObject({ messageId: message.id, status: "sent", delivery: "sent" });
+  });
+
+  it("does not match a legacy placeholder when the sent reply has Cc recipients", async () => {
+    const [legacy] = await db.insert(ticketMessages).values({
+      ticketId: thread.id, direction: "outbound", senderEmail: support.mailboxAddress, body: "Final answer",
+      delivery: "sent", sentVia: "support_hub", providerMessageId: "graph-sent-copy", sentAt: new Date(sendTime),
+    }).returning();
+    mockGraph([{
+      ...sent("real-with-copy", thread.providerThreadId), uniqueBody: { content: legacy.body, contentType: "text" },
+      ccRecipients: [{ emailAddress: { address: "copy@example.test" } }],
+    }]);
+    expect((await pollMailboxOnce(support)).error).toBeNull();
+    expect((await messages()).map(({ providerMessageId }) => providerMessageId).sort()).toEqual(["graph-sent-copy", "real-with-copy"]);
+  });
+
   it("checks at most 20 old drafts and marks missing ones discarded without modifying the mailbox", async () => {
     const missing = await addDraft("missing/id");
     for (let index = 0; index < 20; index++) await addDraft("old-" + index);

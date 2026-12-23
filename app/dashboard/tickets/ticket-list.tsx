@@ -1,11 +1,14 @@
 "use client";
 
+import { ticketReference } from "@/lib/tickets/reference";
+
 import { useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Archive, Search } from "lucide-react";
 import { ImeldLogo } from "@/components/brand/imeld-logo";
 import { InboxTrayIllustration } from "@/components/brand/illustrations";
+import { CustomerNotIncludedBadge } from "@/components/recipient-badge";
 import { MobileFolders } from "@/components/dashboard/nav";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia } from "@/components/ui/empty";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
@@ -149,11 +152,12 @@ export function TicketList({ rows, viewer, counts, mailboxes, now }: {
                                 <LocalTime at={ticket.lastMessageAt} format={group.label === "Earlier" || !group.label ? "full" : "activity"} />
                               </span>
                             </div>
-                            <div className={cn("truncate font-heading", emphasized ? "font-extrabold" : "font-bold")} title={ticket.subject}>{ticket.subject}</div>
+                            <div className={cn("truncate font-heading", emphasized ? "font-extrabold" : "font-bold")} title={ticket.subject}><span className="mr-1.5 text-xs text-muted-foreground">{ticketReference(ticket.number)}</span>{ticket.subject}</div>
                             {preview && <div className="truncate text-muted-foreground">{preview}</div>}
                             <div className="mt-1.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
                               {work ? <ProcessingChip /> : <TicketStatusLabel status={ticket.status} tag={tag} />}
                               {(ticket.priority === "high" || ticket.priority === "urgent") && <TicketPriorityLabel priority={ticket.priority} />}
+                              {ticket.customerNotIncluded && <CustomerNotIncludedBadge />}
                               <span data-testid="ticket-mailbox" className="max-w-full truncate text-xs text-muted-foreground" title={ticket.mailbox.address}>
                                 {ticket.mailbox.address}
                               </span>

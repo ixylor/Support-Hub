@@ -6,7 +6,8 @@ import type { MailboxConnection } from "@/lib/mailbox/connection";
 import { lockReplyDelivery, lockTicket } from "@/lib/tickets/locks";
 import { splitQuotedContent } from "@/lib/tickets/quote-trim";
 import { markWaitingForCustomer } from "@/lib/tickets/reply-status";
-import { isMissingDraft, listSentMessages, MICROSOFT_MESSAGE_LIMIT, type GraphSentMessage } from "./providers/microsoft-graph";
+import { bindWebReplyThread } from "@/lib/mail/web-reply";
+import { graphRecipients, isMissingDraft, listSentMessages, MICROSOFT_MESSAGE_LIMIT, type GraphSentMessage } from "./providers/microsoft-graph";
 
 const HOUR_MS = 60 * 60 * 1000;
 const REPLY_RECEIPT_WINDOW_MS = 5 * 60 * 1000;
@@ -36,11 +37,14 @@ async function recordSentMessage(connection: MailboxConnection, message: GraphSe
     const exactMessage = sql<boolean>`exists (select 1 from ${ticketMessages}
       where ${ticketMessages.ticketId} = ${tickets.id}
         and ${ticketMessages.direction} = 'outbound' and ${ticketMessages.providerMessageId} = ${message.id})`;
+    const exactAttempt = sql<boolean>`exists (select 1 from ${ticketSendAttempts}
+      where ${ticketSendAttempts.ticketId} = ${tickets.id}
+        and ${ticketSendAttempts.providerMessageId} = ${message.id})`;
     const [thread] = await tx.select({ id: tickets.id, mailboxConnectionId: tickets.mailboxConnectionId })
       .from(tickets)
       .innerJoin(mailboxConnections, eq(mailboxConnections.id, tickets.mailboxConnectionId))
-      .where(and(sameMicrosoftMailbox(connection), or(exactMessage, eq(tickets.providerThreadId, message.conversationId))))
-      .orderBy(desc(exactMessage), desc(sql`${tickets.mailboxConnectionId} = ${connection.id}`), desc(tickets.createdAt))
+      .where(and(sameMicrosoftMailbox(connection), or(exactMessage, exactAttempt, eq(tickets.providerThreadId, message.conversationId))))
+      .orderBy(desc(exactMessage), desc(exactAttempt), desc(sql`${tickets.mailboxConnectionId} = ${connection.id}`), desc(tickets.createdAt))
       .limit(1);
     if (!thread) return;
 
@@ -49,18 +53,29 @@ async function recordSentMessage(connection: MailboxConnection, message: GraphSe
     if (!ticket || ticket.mailboxConnectionId !== thread.mailboxConnectionId) return;
 
     const [existing] = await tx.select().from(ticketMessages).where(eq(ticketMessages.providerMessageId, message.id));
-    if (!existing && ticket.providerThreadId !== message.conversationId) return;
-    if (existing && (existing.ticketId !== ticket.id || existing.direction !== "outbound" ||
-        (existing.delivery !== "drafted" && existing.delivery !== "discarded"))) return;
-
+    const recipients = graphRecipients(message);
+    const [attempt] = await tx.select().from(ticketSendAttempts).where(and(
+      eq(ticketSendAttempts.ticketId, ticket.id), eq(ticketSendAttempts.providerMessageId, message.id),
+    )).limit(1);
+    if (!existing && !attempt && ticket.providerThreadId !== message.conversationId) return;
+    if (existing && (existing.ticketId !== ticket.id || existing.direction !== "outbound")) return;
+    if (existing?.delivery === "sent") {
+      await tx.update(ticketMessages).set({ recipients, messageIdHeader: messageIdHeader ?? existing.messageIdHeader })
+        .where(eq(ticketMessages.id, existing.id));
+      if (attempt && messageIdHeader) {
+        await tx.update(ticketSendAttempts).set({ messageIdHeader }).where(eq(ticketSendAttempts.id, attempt.id));
+      }
+      return;
+    }
+    const soleCustomer = message.toRecipients?.length === 1 && !message.ccRecipients?.length && !message.bccRecipients?.length &&
+      recipients.to[0]?.address.toLowerCase() === ticket.requesterEmail.toLowerCase();
     const { body, bodyHtml } = sentBody(message);
     const comparison = comparableMailText(body);
     const outbound = and(eq(ticketMessages.ticketId, ticket.id), eq(ticketMessages.direction, "outbound"));
     let fromSupportHub: typeof ticketMessages.$inferSelect | undefined;
-    // The direct reply action returns 202 without an ID. Match a recent local receipt
+    // Older direct replies were recorded without an ID. Match a recent local receipt
     // only when the customer is the sole recipient and the text identifies one row.
-    if (!existing && message.toRecipients?.length === 1 &&
-        message.toRecipients[0].emailAddress?.address?.toLowerCase() === ticket.requesterEmail.toLowerCase()) {
+    if (!existing && !attempt && soleCustomer) {
       const candidates = await tx.select().from(ticketMessages).where(and(
         outbound, eq(ticketMessages.delivery, "sent"), like(ticketMessages.providerMessageId, "graph-sent-%"),
         between(ticketMessages.sentAt, new Date(sentAt.getTime() - REPLY_RECEIPT_WINDOW_MS),
@@ -71,7 +86,7 @@ async function recordSentMessage(connection: MailboxConnection, message: GraphSe
     }
 
     let draft = existing;
-    if (!draft && !fromSupportHub) {
+    if (!draft && !fromSupportHub && !attempt && soleCustomer) {
       const candidates = await tx.select().from(ticketMessages).where(and(
         outbound, eq(ticketMessages.delivery, "drafted"), lt(ticketMessages.sentAt, sentAt),
       )).limit(2);
@@ -82,16 +97,29 @@ async function recordSentMessage(connection: MailboxConnection, message: GraphSe
     const providerMessageId = message.id;
     const prior = draft ?? fromSupportHub;
     if (!prior) {
-      await tx.insert(ticketMessages).values({
-        ticketId: ticket.id, direction: "outbound", delivery: "sent", sentVia: "outlook",
-        senderEmail: connection.mailboxAddress, body, bodyHtml, sentAt, providerMessageId, messageIdHeader,
-      }).onConflictDoNothing({ target: ticketMessages.providerMessageId });
+      if (attempt) await bindWebReplyThread(tx, ticket.id, message.conversationId, messageIdHeader);
+      const [row] = await tx.insert(ticketMessages).values({
+        ticketId: ticket.id, direction: "outbound", delivery: "sent", sentVia: attempt ? "support_hub" : "outlook",
+        senderEmail: recipients.from?.address ?? connection.mailboxAddress, senderName: recipients.from?.name,
+        recipients, body, bodyHtml, sentAt, providerMessageId, messageIdHeader, approvalId: attempt?.approvalId,
+      }).onConflictDoNothing({ target: ticketMessages.providerMessageId }).returning({ id: ticketMessages.id });
+      if (attempt && row) {
+        await tx.update(ticketSendAttempts).set({
+          status: "sent", delivery: "sent", messageId: row.id, messageIdHeader, completedAt: sentAt, errorText: null,
+        }).where(eq(ticketSendAttempts.id, attempt.id));
+        const [approval] = attempt.approvalId ? await tx.select({ proposal: ticketApprovals.proposal })
+          .from(ticketApprovals).where(eq(ticketApprovals.id, attempt.approvalId)) : [];
+        if (ticket.status !== "resolved" && ticket.status !== "triaged_out" &&
+          (!attempt.approvalId || (approval?.proposal as { kind?: unknown } | undefined)?.kind === "question")) {
+          await markWaitingForCustomer(ticket.id, tx);
+        }
+      }
       return;
     }
 
     const original = draft && comparableMailText(draft.body) !== comparison ? draft.body : undefined;
     await tx.update(ticketMessages).set({
-      delivery: "sent", sentVia: draft ? "outlook" : "support_hub", sentAt, providerMessageId, messageIdHeader,
+      delivery: "sent", sentVia: draft ? "outlook" : "support_hub", sentAt, providerMessageId, messageIdHeader, recipients,
       ...(draft && bodyHtml !== null ? { bodyHtml } : {}),
       ...(original !== undefined ? { body, draftBody: original } : {}),
     }).where(eq(ticketMessages.id, prior.id));

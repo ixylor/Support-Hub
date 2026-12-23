@@ -1,3 +1,4 @@
+import { isEmailAddress } from "@/lib/mail/recipients";
 import { CATEGORY_HINTS, REQUEST_LIMITS, type RequestErrors } from "./fields";
 
 function plainText(value: unknown, multiline = false): string {
@@ -17,9 +18,7 @@ export function validateRequest(input: Record<string, unknown>) {
   const errors: RequestErrors = {};
 
   if (!name || name.length > REQUEST_LIMITS.name) errors.name = "Enter a name of up to 150 characters.";
-  const [local, domain] = email.split("@");
-  if (email.length > REQUEST_LIMITS.email || !local || local.length > 64 || !domain ||
-    !/^[a-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[a-z0-9!#$%&'*+/=?^_`{|}~-]+)*@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(email)) {
+  if (email.length > REQUEST_LIMITS.email || !isEmailAddress(email)) {
     errors.email = "Enter a valid work email address.";
   }
   if (organisation.length > REQUEST_LIMITS.organisation ||

@@ -84,7 +84,8 @@ test("shows email pictures inside the sandbox and lets the reader retry and open
       .toHaveJSProperty("naturalWidth", 1);
     await expect(page.getByText("The attachment's mailbox is disconnected.")).toBeVisible();
 
-    const messageToggle = page.getByRole("button", { name: /sender@example\.test/ });
+    const messageToggle = page.getByRole("article")
+      .getByRole("button", { name: /sender@example\.test/ });
     await messageToggle.click();
     await expect(iframe).toHaveCount(0);
     await messageToggle.click();

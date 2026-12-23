@@ -16,6 +16,7 @@ import {
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 import { user } from "@/lib/auth/schema";
+import type { MessageRecipients } from "@/lib/mail/recipients";
 
 export const mailboxProviderEnum = pgEnum("mailbox_provider", ["microsoft", "google"]);
 export const mailboxAuthModeEnum = pgEnum("mailbox_auth_mode", ["delegated", "application"]);
@@ -127,6 +128,7 @@ export const tickets = pgTable(
   "tickets",
   {
     id: uuid("id").primaryKey().defaultRandom(),
+    number: integer("number").generatedAlwaysAsIdentity({ startWith: 1001 }).unique(),
     subject: text("subject").notNull(),
     requesterEmail: text("requester_email").notNull(),
     source: ticketSourceEnum("source").notNull().default("email"),
@@ -194,6 +196,7 @@ export const ticketMessages = pgTable("ticket_messages", {
   sentVia: messageSentViaEnum("sent_via"),
   senderEmail: text("sender_email").notNull(),
   senderName: text("sender_name"),
+  recipients: jsonb("recipients").$type<MessageRecipients>(),
   body: text("body").notNull(),
   draftBody: text("draft_body"),
   bodyHtml: text("body_html"),

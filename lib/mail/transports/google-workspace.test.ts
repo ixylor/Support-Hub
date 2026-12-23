@@ -17,7 +17,7 @@ it("creates a new Gmail conversation for a web request", async () => {
     createdAt: new Date(), updatedAt: new Date(),
   };
   await expect(createGoogleWorkspaceTransport(mailbox).send({
-    to: "customer@example.test", subject: "Re: Help [#1234ABCD]", bodyText: "Here is the fix.",
+    to: [{ address: "customer@example.test" }], cc: [{ address: "colleague@example.test" }], subject: "Re: Help [#1234ABCD]", bodyText: "Here is the fix.",
     initialWebReply: true, threadId: "web-thread", inReplyTo: null, references: [],
   })).resolves.toEqual({
     providerMessageId: "sent", providerThreadId: "gmail-thread", messageIdHeader: "<sent@example.test>", delivery: "sent",
@@ -39,7 +39,7 @@ it.each([undefined, "<p><strong>Custom reply</strong></p>"])(
   };
   const bodyText = "1. Confirm a < b\n2) Continue";
   await expect(createGoogleWorkspaceTransport(mailbox).send({
-    to: "customer@example.com", subject: "Re: Help", bodyText, bodyHtml, threadId: "thread",
+    to: [{ address: "customer@example.com" }], cc: [{ address: "colleague@example.test" }], subject: "Re: Help", bodyText, bodyHtml, threadId: "thread",
     inReplyTo: "<latest@example.com>", references: ["<first@example.com>", "<latest@example.com>"],
   })).resolves.toEqual({ providerMessageId: "sent", messageIdHeader: "<sent@example.com>", delivery: "sent" });
   const payload = JSON.parse(fetchMock.mock.calls[0][1].body);
@@ -48,6 +48,8 @@ it.each([undefined, "<p><strong>Custom reply</strong></p>"])(
   const boundary = mime.match(/multipart\/alternative; boundary="([^"]+)"/)?.[1];
   expect(boundary).toBeTruthy();
   const [headers, plain, html, closing] = mime.split("--" + boundary);
+  expect(headers).toContain("To: customer@example.com\r\n");
+  expect(headers).toContain("Cc: colleague@example.test\r\n");
   expect(headers).toContain("In-Reply-To: <latest@example.com>\r\n");
   expect(headers).toContain("References: <first@example.com> <latest@example.com>\r\n");
   expect(plain).toContain("Content-Type: text/plain; charset=UTF-8\r\n");

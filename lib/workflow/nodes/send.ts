@@ -1,8 +1,10 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { db } from "@/lib/db/client";
-import { mailboxConnections, ticketMessages, ticketSendAttempts, tickets } from "@/lib/db/schema";
+import { mailboxConnections, ticketApprovals, ticketMessages, ticketSendAttempts, tickets } from "@/lib/db/schema";
 import { normalizeMailText } from "@/lib/mail/html-to-text";
-import type { MailTransport, SentMessage } from "@/lib/mail/transport";
+import { ReplyPreparationError, type MailTransport, type SentMessage } from "@/lib/mail/transport";
+import { loadReplyRecipients } from "@/lib/mail/reply-recipients";
+import { validateReplyRecipients, type ReplyRecipients } from "@/lib/mail/recipients";
 import { getMailTransport } from "@/lib/mail/transports";
 import { bindWebReplyThread, webReplySubject } from "@/lib/mail/web-reply";
 import { markWaitingForCustomer } from "@/lib/tickets/reply-status";
@@ -92,6 +94,13 @@ export async function sendNode(
       )
       .limit(1);
 
+    if (!existingMessage) {
+      const [attempt] = await db.select({ providerMessageId: ticketSendAttempts.providerMessageId }).from(ticketSendAttempts)
+        .where(eq(ticketSendAttempts.approvalId, verdict.approvalId));
+      if (attempt?.providerMessageId) {
+        throw new SendFailedError(state.ticketId, "The mailbox did not confirm delivery. Check it before sending again.");
+      }
+    }
     const delivery = existingMessage && existingMessage.delivery !== "discarded" ? existingMessage.delivery ?? "sent" : null;
     return { sentMessageId: existingMessage?.id ?? null, delivery };
   }
@@ -101,49 +110,72 @@ export async function sendNode(
     : "";
   const body = edit || state.outbound.body;
   const bodyHtml = edit ? verdict.editedBodyHtml : undefined;
-  const [ticketThread] = await db
-    .select({ mailboxConnectionId: tickets.mailboxConnectionId, providerThreadId: tickets.providerThreadId, source: tickets.source })
-    .from(tickets)
-    .where(eq(tickets.id, state.ticketId))
-    .limit(1);
-
-  // Thread onto the newest inbound message so the customer's mail client
-  // keeps the conversation together.
-  const references = state.thread
-    .map((message) => message.messageIdHeader)
-    .filter((header): header is string => header !== null);
-  // Reply to the newest customer message, not merely the newest row. This
-  // keeps the outbound message attached to the customer's email even when a
-  // ticket contains an older support reply or is replayed after a retry.
-  let inReplyTo: string | null = null;
-  let replyToProviderMessageId: string | null = null;
-  for (let index = state.thread.length - 1; index >= 0; index--) {
-    if (state.thread[index].direction === "inbound") {
-      inReplyTo = state.thread[index].messageIdHeader;
-      replyToProviderMessageId = state.thread[index].providerMessageId ?? null;
-      break;
-    }
-  }
+  const [ticketThread] = await db.select({
+    id: tickets.id, number: tickets.number, mailboxConnectionId: tickets.mailboxConnectionId,
+    providerThreadId: tickets.providerThreadId, source: tickets.source, requesterEmail: tickets.requesterEmail,
+    mailbox: { address: mailboxConnections.mailboxAddress, provider: mailboxConnections.provider },
+  }).from(tickets).innerJoin(mailboxConnections, eq(tickets.mailboxConnectionId, mailboxConnections.id))
+    .where(eq(tickets.id, state.ticketId));
+  let recipients: ReplyRecipients;
+  const thread = await db.select().from(ticketMessages).where(and(eq(ticketMessages.ticketId, state.ticketId),
+    sql`${ticketMessages.delivery} IS DISTINCT FROM 'discarded'`))
+    .orderBy(ticketMessages.sentAt, ticketMessages.id);
+  const inbound = thread.findLast(({ direction }) => direction === "inbound");
+  const firstOutbound = thread.find(({ direction }) => direction === "outbound");
+  const latestOutbound = thread.findLast(({ direction }) => direction === "outbound");
+  const syntheticInbound = inbound?.providerMessageId.startsWith("web-");
+  const inReplyTo = (syntheticInbound ? latestOutbound : inbound)?.messageIdHeader ?? null;
+  const references = thread.flatMap(({ messageIdHeader, delivery }) => messageIdHeader && delivery !== "drafted" ? [messageIdHeader] : []);
 
   let sent: SentMessage;
   try {
-    if (!ticketThread) throw new Error("The ticket's mailbox could not be resolved.");
+    if (!ticketThread) throw new TicketMailboxNotFoundError(state.ticketId);
     const web = ticketThread.source === "web";
-    const initialWebReply = web && replyToProviderMessageId?.startsWith("web-") &&
-      !state.thread.some((message) => message.direction === "outbound");
-    const ticketTransport = transport ?? await getMailTransport(ticketThread.mailboxConnectionId);
+    const initialWebReply = web && syntheticInbound && !latestOutbound;
+    if (web && syntheticInbound && latestOutbound && (latestOutbound.delivery === "drafted" || ticketThread.mailbox.provider === "microsoft")) {
+      throw new ReplyPreparationError("Wait for the customer to reply by email before sending another response.");
+    }
+    const [approval] = await db.select({ proposal: ticketApprovals.proposal }).from(ticketApprovals)
+      .where(eq(ticketApprovals.id, verdict.approvalId));
+    const saved = validateReplyRecipients((approval?.proposal as { recipients?: unknown } | undefined)?.recipients);
+    let selection = saved ?? verdict.recipients;
+    if (!selection) {
+      const defaults = await loadReplyRecipients(ticketThread);
+      // Nobody has seen this list, so an incomplete one must not be sent.
+      if (defaults.unavailable) throw new ReplyPreparationError("Could not check who is on this email. Try again.");
+      selection = defaults.recipients;
+    }
+    const valid = validateReplyRecipients(selection);
+    if (!valid) throw new ReplyPreparationError("Enter valid recipients and at least one To address.");
+    recipients = valid;
+    if (!saved) {
+      await db.update(ticketApprovals).set({
+        proposal: sql`${ticketApprovals.proposal} || ${JSON.stringify({ recipients })}::jsonb`,
+      }).where(eq(ticketApprovals.id, verdict.approvalId));
+    }
+    const ticketTransport = transport ?? await getMailTransport(ticketThread.mailboxConnectionId).catch((cause) => {
+      throw new ReplyPreparationError("Could not access the mailbox. Try again.", { cause });
+    });
     sent = await ticketTransport.send({
-      to: state.requesterEmail,
-      subject: web ? webReplySubject(state.ticketId, state.subject) : replySubject(state.subject),
+      ...recipients,
+      onReadyToSend: async (draft) => {
+        const [recorded] = await db.update(ticketSendAttempts).set({ providerMessageId: draft.providerMessageId, messageIdHeader: draft.messageIdHeader })
+          .where(eq(ticketSendAttempts.id, claim.id)).returning({ id: ticketSendAttempts.id });
+        if (!recorded) throw new ReplyPreparationError("The ticket is no longer available.");
+      },
+      subject: web ? webReplySubject(ticketThread.number, state.subject, firstOutbound?.recipients === null ? state.ticketId : undefined) : replySubject(state.subject),
       bodyText: body,
       ...(bodyHtml !== undefined && { bodyHtml }),
       threadId: ticketThread.providerThreadId,
       ...(initialWebReply ? { initialWebReply: true } : {}),
-      replyToProviderMessageId,
       inReplyTo,
       references,
     });
   } catch (error) {
+    if (error instanceof ReplyPreparationError) {
+      await db.delete(ticketSendAttempts).where(eq(ticketSendAttempts.id, claim.id));
+      throw new SendFailedError(state.ticketId, error.message);
+    }
     const errorText = error instanceof Error ? error.message : String(error);
     // The claim row is left in place, not deleted or retried automatically
     // — a fresh attempt would need a fresh approval, and its unique
@@ -153,38 +185,32 @@ export async function sendNode(
     await db
       .update(ticketSendAttempts)
       .set({ status: "failed", errorText, completedAt: new Date() })
-      .where(eq(ticketSendAttempts.id, claim.id));
+      .where(and(eq(ticketSendAttempts.id, claim.id), eq(ticketSendAttempts.status, "sending")));
 
     throw new SendFailedError(state.ticketId, errorText);
   }
 
-  const [ticketRow] = await db
-    .select({ mailboxAddress: mailboxConnections.mailboxAddress })
-    .from(tickets)
-    .innerJoin(mailboxConnections, eq(tickets.mailboxConnectionId, mailboxConnections.id))
-    .where(eq(tickets.id, state.ticketId))
-    .limit(1);
-
-  if (!ticketRow) {
-    // The send claim stays open so an accepted reply cannot be sent again.
-    throw new TicketMailboxNotFoundError(state.ticketId);
-  }
-
   return db.transaction(async (tx) => {
     await bindWebReplyThread(tx, state.ticketId, sent.providerThreadId, sent.messageIdHeader);
-    const [row] = await tx.insert(ticketMessages).values({
+    const [inserted] = await tx.insert(ticketMessages).values({
       ticketId: state.ticketId,
       direction: "outbound",
       delivery: sent.delivery,
       sentVia: "support_hub",
-      senderEmail: ticketRow.mailboxAddress,
+      senderEmail: ticketThread.mailbox.address,
+      recipients: { ...recipients, from: { address: ticketThread.mailbox.address }, replyTo: [] },
       body,
       bodyHtml,
       providerMessageId: sent.providerMessageId,
       messageIdHeader: sent.messageIdHeader,
       inReplyToHeader: inReplyTo,
       approvalId: verdict.approvalId,
-    }).returning({ id: ticketMessages.id });
+    }).onConflictDoNothing({ target: ticketMessages.providerMessageId }).returning({ id: ticketMessages.id });
+    const [synced] = inserted ? [] : await tx.select({ id: ticketMessages.id }).from(ticketMessages).where(and(
+      eq(ticketMessages.ticketId, state.ticketId), eq(ticketMessages.providerMessageId, sent.providerMessageId),
+    ));
+    const row = inserted ?? synced;
+    if (!row) throw new Error("The mailbox reply could not be linked to its ticket.");
     await tx.update(ticketSendAttempts).set({
       status: sent.delivery,
       delivery: sent.delivery,

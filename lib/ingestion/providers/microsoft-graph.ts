@@ -166,11 +166,44 @@ async function listInlineAttachments(accessToken: string, messageId: string, mai
   return attachments;
 }
 
-interface GraphMessage {
+type GraphAddress = { emailAddress?: { address?: string; name?: string } };
+type GraphRecipients = {
+  from?: GraphAddress;
+  sender?: GraphAddress;
+  replyTo?: GraphAddress[];
+  toRecipients?: GraphAddress[];
+  ccRecipients?: GraphAddress[];
+};
+
+const RECIPIENT_FIELDS = "from,sender,replyTo,toRecipients,ccRecipients";
+
+export function graphRecipients(message: GraphRecipients) {
+  function address(person?: GraphAddress) {
+    const email = person?.emailAddress;
+    return email?.address ? { address: email.address, ...(email.name && { name: email.name }) } : null;
+  }
+  function list(people?: GraphAddress[]) {
+    return (people ?? []).map(address).filter((person) => person !== null);
+  }
+  return {
+    from: address(message.from) ?? address(message.sender),
+    replyTo: list(message.replyTo),
+    to: list(message.toRecipients),
+    cc: list(message.ccRecipients),
+  };
+}
+
+async function getRecipients(token: string, id: string, mailbox: string, signal?: AbortSignal) {
+  const response = await graphRequest(
+    graphMailboxUrl(mailbox, "/messages/" + encodeURIComponent(id) + "?$select=" + RECIPIENT_FIELDS),
+    token, "read recipients", { headers: { Prefer: IMMUTABLE_ID_PREFER }, signal },
+  );
+  return graphRecipients(await response.json() as GraphRecipients);
+}
+
+interface GraphMessage extends GraphRecipients {
   id: string;
   conversationId: string;
-  from?: { emailAddress?: { address?: string } };
-  sender?: { emailAddress?: { address?: string } };
   subject: string;
   body: { content: string; contentType?: string };
   receivedDateTime: string;
@@ -189,7 +222,7 @@ async function getNewMessages(accessToken: string, cursor: string | null, mailbo
   const filter = encodeURIComponent(`receivedDateTime ${checkpoint ? "ge" : "gt"} ${since}`);
   const seen = new Set(checkpoint?.processedIds);
   const base = graphMailboxUrl(mailboxAddress, "/mailFolders/inbox/messages");
-  let url: string | undefined = `${base}?$filter=${filter}&$orderby=receivedDateTime asc&$top=50&$select=id,conversationId,from,sender,subject,body,receivedDateTime,internetMessageHeaders`;
+  let url: string | undefined = `${base}?$filter=${filter}&$orderby=receivedDateTime asc&$top=50&$select=id,conversationId,${RECIPIENT_FIELDS},subject,body,receivedDateTime,internetMessageHeaders`;
   const messages: ProviderMessage[] = [];
   const pages = new Set<string>();
   let nextCursor = cursor ?? since;
@@ -213,6 +246,7 @@ async function getNewMessages(accessToken: string, cursor: string | null, mailbo
         return {
           providerMessageId: item.id,
           providerThreadId: item.conversationId,
+          recipients: graphRecipients(item),
           senderEmail: item.from?.emailAddress?.address ?? item.sender?.emailAddress?.address ?? "",
           subject: item.subject,
           bodyText: item.body.contentType?.toLowerCase() === "html"
@@ -265,17 +299,18 @@ async function downloadAttachment(
   return Buffer.from(data.contentBytes, "base64");
 }
 
-export const microsoftGraphProvider = { getNewMessages, listAttachments, listInlineAttachments, downloadAttachment } satisfies MailProvider;
+export const microsoftGraphProvider = { getNewMessages, getRecipients, listAttachments, listInlineAttachments, downloadAttachment } satisfies MailProvider;
 
 type GraphBody = { content: string; contentType?: string };
 
-export interface GraphSentMessage {
+export interface GraphSentMessage extends GraphRecipients {
   id: string;
   conversationId: string;
   sentDateTime: string;
   internetMessageId?: string;
-  toRecipients?: { emailAddress?: { address?: string } }[];
+
   uniqueBody?: GraphBody;
+  bccRecipients?: GraphAddress[];
   body: GraphBody;
 }
 
@@ -293,7 +328,7 @@ export async function* listSentMessages(
   const seen = new Set(idsAtTimestamp);
   const filter = encodeURIComponent("sentDateTime " + (checkpoint ? "ge " : "gt ") + sentAt);
   const base = graphMailboxUrl(mailboxAddress, "/mailFolders/sentitems/messages");
-  const fields = "id,conversationId,sentDateTime,internetMessageId,toRecipients,subject,uniqueBody,body";
+  const fields = "id,conversationId,sentDateTime,internetMessageId,subject,uniqueBody,body,bccRecipients," + RECIPIENT_FIELDS;
   let url: string | undefined = base + "?$filter=" + filter + "&$orderby=sentDateTime asc&$top=50&$select=" + fields;
   const pages = new Set<string>();
   let count = 0;

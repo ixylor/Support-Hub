@@ -73,7 +73,9 @@ describe("ingestMessage", () => {
 
   it("creates a new ticket and message for an unseen thread", async () => {
     const threadId = crypto.randomUUID();
-    const message = buildMessage({ providerThreadId: threadId, bodyHtml: "<p>I have a <strong>problem</strong>.</p>" });
+    const recipients = { from: { address: "customer@example.com", name: "Customer" }, replyTo: [],
+      to: [{ address: "support@example.com" }], cc: [{ address: "copy@example.com" }] };
+    const message = buildMessage({ providerThreadId: threadId, recipients, bodyHtml: "<p>I have a <strong>problem</strong>.</p>" });
 
     await ingestMessage(connectionId, message);
 
@@ -87,6 +89,19 @@ describe("ingestMessage", () => {
       .where(eq(ticketMessages.providerMessageId, message.providerMessageId));
     expect(ticketMessage.body).toBe("I have a problem.");
     expect(ticketMessage.bodyHtml).toBe(message.bodyHtml);
+    expect(ticketMessage.recipients).toEqual(recipients);
+  });
+
+  it.each(["old", "numbered"] as const)("matches a web reply quoting the %s reference", async (format) => {
+    const [ticket] = await db.insert(tickets).values({
+      mailboxConnectionId: connectionId, providerThreadId: "web-" + crypto.randomUUID(),
+      source: "web", subject: "Web request", requesterEmail: "customer@example.com",
+    }).returning();
+    const reference = format === "old" ? "#" + ticket.id.slice(0, 8).toUpperCase() : "IMD-" + ticket.number;
+    const reply = buildMessage({ providerThreadId: crypto.randomUUID(), subject: "Re: Web request [" + reference + "]" });
+    expect(await ingestMessage(connectionId, reply)).toBe(true);
+    const [saved] = await db.select().from(ticketMessages).where(eq(ticketMessages.providerMessageId, reply.providerMessageId));
+    expect(saved.ticketId).toBe(ticket.id);
   });
 
   it("keeps the original stored ID when Microsoft replays a message with an immutable ID", async () => {

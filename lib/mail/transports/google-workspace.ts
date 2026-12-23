@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import { getAccessToken } from "@/lib/mailbox/access-token";
 import type { MailboxConnection } from "@/lib/mailbox/connection";
 import { textToEmailHtml } from "../text-to-html";
-import type { MailTransport, OutboundMessage, SentMessage } from "../transport";
+import { ReplyPreparationError, type MailTransport, type OutboundMessage, type SentMessage } from "../transport";
+import { validateReplyRecipients } from "../recipients";
 
 const GMAIL_BASE = "https://gmail.googleapis.com/gmail/v1/users/me";
 
@@ -16,17 +17,14 @@ function mimePart(contentType: "text/plain" | "text/html", content: string): str
 }
 
 function encodeRawMessage(message: OutboundMessage): string {
-  if (/[\r\n]/.test(message.to)) {
-    throw new Error("The recipient address contains an invalid line break.");
-  }
-
   const boundary = "reply-" + randomUUID();
   const headers = [
-    `To: ${message.to}`,
+    "To: " + message.to.map(({ address }) => address).join(",\r\n "),
     `Subject: ${encodedSubject(message.subject)}`,
     "MIME-Version: 1.0",
     'Content-Type: multipart/alternative; boundary="' + boundary + '"',
   ];
+  if (message.cc.length) headers.push("Cc: " + message.cc.map(({ address }) => address).join(",\r\n "));
   if (message.inReplyTo) headers.push(`In-Reply-To: ${message.inReplyTo}`);
   if (message.references.length > 0) headers.push(`References: ${message.references.join(" ")}`);
 
@@ -53,10 +51,15 @@ export function createGoogleWorkspaceTransport(connection: MailboxConnection): M
       const syntheticThread = message.threadId?.startsWith("web-");
       const threadId = syntheticThread ? undefined : message.threadId;
       if (!message.initialWebReply && !threadId && !(syntheticThread && message.inReplyTo)) {
-        throw new Error("Cannot send a Google Workspace reply without its Gmail thread id.");
+        throw new ReplyPreparationError("The ticket has no mailbox conversation.");
       }
-
-      const token = await getAccessToken(connection);
+      if (!validateReplyRecipients(message)) throw new ReplyPreparationError("Enter valid recipients and at least one To address.");
+      if ([message.inReplyTo, ...message.references].some((header) => header && /[\r\n]/.test(header))) {
+        throw new ReplyPreparationError("The email has invalid conversation headers.");
+      }
+      const token = await getAccessToken(connection).catch((cause) => {
+        throw new ReplyPreparationError("Could not access the mailbox. Try again.", { cause });
+      });
       const response = await fetch(`${GMAIL_BASE}/messages/send`, {
         method: "POST",
         headers: {

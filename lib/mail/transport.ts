@@ -1,13 +1,16 @@
-export interface OutboundMessage {
-  to: string;
+import type { ReplyRecipients } from "./recipients";
+
+export class ReplyPreparationError extends Error {}
+export class ReplyDraftUnconfirmedError extends Error {}
+
+export interface OutboundMessage extends ReplyRecipients {
+  onReadyToSend?: (draft: SentMessage) => Promise<void>;
   subject: string;
   bodyText: string;
   bodyHtml?: string;
   initialWebReply?: boolean;
-  // Provider-native conversation id when the mailbox supports it (Gmail).
+  // Provider-native conversation id.
   threadId?: string | null;
-  // Provider-native message id to reply to (Microsoft Graph).
-  replyToProviderMessageId?: string | null;
   // The Message-ID of the message being replied to, or null for a new thread.
   inReplyTo: string | null;
   // The full References chain, oldest first.

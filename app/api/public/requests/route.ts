@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomInt } from "node:crypto";
 import { createPublicRequest, requestIpHash } from "@/lib/public-requests/create";
 import { REQUEST_UNAVAILABLE } from "@/lib/public-requests/fields";
 import { checkRequestToken } from "@/lib/public-requests/timing";
@@ -33,14 +33,14 @@ async function readInput(request: Request): Promise<Record<string, unknown> | nu
   }
 }
 
-function accepted(ticketId: string) {
-  return Response.json({ ok: true, reference: ticketReference(ticketId) }, { status: 201 });
+function accepted(number: number) {
+  return Response.json({ ok: true, reference: ticketReference(number) }, { status: 201 });
 }
 
 export async function POST(request: Request) {
   const input = await readInput(request);
   if (!input) return Response.json({ error: "Submit a valid support request." }, { status: 400 });
-  if (input.website) return accepted(randomUUID());
+  if (input.website) return accepted(randomInt(1001, 10_000));
 
   try {
     const timing = checkRequestToken(input.token);
@@ -58,7 +58,7 @@ export async function POST(request: Request) {
     if (submission.status === "limited") {
       return Response.json({ error: "Too many requests. Try again later or email support@imeld.ai." }, { status: 429 });
     }
-    return accepted(submission.id);
+    return accepted(submission.number);
   } catch {
     console.error("Could not create a public support request.");
     return Response.json({ error: "We couldn't submit your issue. Try again or email support@imeld.ai." }, { status: 500 });

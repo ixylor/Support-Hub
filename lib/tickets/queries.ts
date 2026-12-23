@@ -1,3 +1,4 @@
+import type { MessageRecipients } from "@/lib/mail/recipients";
 import { and, asc, desc, eq, ilike, inArray, isNull, ne, or, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { db } from "@/lib/db/client";
@@ -22,6 +23,7 @@ export type TicketPriority = (typeof tickets.priority.enumValues)[number];
 
 export type TicketListItem = {
   id: string;
+  number: number;
   subject: string;
   requesterEmail: string;
   status: (typeof tickets.status.enumValues)[number];
@@ -33,6 +35,7 @@ export type TicketListItem = {
   lastPolledAt?: Date | null;
   senderName?: string | null;
   preview?: string | null;
+  customerNotIncluded?: boolean | null;
   approvalKind?: (typeof ticketApprovals.$inferSelect)["kind"] | null;
   mailbox: MailboxBadgeMailbox;
   source: (typeof tickets.$inferSelect)["source"];
@@ -54,6 +57,8 @@ export type TicketMessageWithAttachments = {
   approvalId?: string | null;
   senderEmail: string;
   senderName: string | null;
+  recipients?: MessageRecipients | null;
+  providerMessageId?: string;
   isWebSubmission: boolean;
   body: string;
   draftBody: string | null;
@@ -64,6 +69,7 @@ export type TicketMessageWithAttachments = {
 
 export type TicketWithMessages = {
   id: string;
+  number: number;
   mailboxConnectionId: string;
   source: TicketListItem["source"];
   mailboxProvider: TicketListItem["mailboxProvider"];
@@ -144,6 +150,7 @@ export async function listTickets(
   const base = db
     .select({
       id: tickets.id,
+      number: tickets.number,
       subject: tickets.subject,
       requesterEmail: tickets.requesterEmail,
       status: tickets.status,
@@ -172,6 +179,19 @@ export async function listTickets(
         preview: sql<string | null>`(array_agg(left(${ticketMessages.body}, 240)
           order by ${ticketMessages.sentAt} desc, ${ticketMessages.id} desc)
           filter (where ${ticketMessages.direction} = 'inbound'))[1]`,
+        customerNotIncluded: sql<boolean | null>`(array_agg(
+          case when ${ticketMessages.direction} = 'outbound'
+            and coalesce(${ticketMessages.delivery}, 'sent') = 'sent'
+            and ${ticketMessages.recipients} is not null
+          then not exists (
+            select 1 from jsonb_array_elements(
+              coalesce(${ticketMessages.recipients}->'to', '[]'::jsonb) ||
+              coalesce(${ticketMessages.recipients}->'cc', '[]'::jsonb)
+            ) as recipient(person)
+            where lower(person->>'address') = lower(${tickets.requesterEmail})
+          ) else false end
+          order by ${ticketMessages.sentAt} desc, ${ticketMessages.id} desc
+        ))[1]`,
         approvalKind: pending.kind,
       } : {}),
       messageCount: sql<number>`count(${ticketMessages.id})::int`,
@@ -211,6 +231,12 @@ export async function listTickets(
   }));
 }
 
+export async function findVisibleTicketNumber(number: number, viewer: TicketViewer) {
+  const [ticket] = await db.select({ id: tickets.id }).from(tickets)
+    .where(and(eq(tickets.number, number), visibilityFilter(viewer)));
+  return ticket ?? null;
+}
+
 export async function getTicketWithMessages(
   ticketId: string,
   viewer: TicketViewer
@@ -222,6 +248,7 @@ export async function getTicketWithMessages(
   const [ticket] = await db
     .select({
       id: tickets.id,
+      number: tickets.number,
       mailboxConnectionId: tickets.mailboxConnectionId,
       source: tickets.source,
       mailboxProvider: mailboxConnections.provider,
@@ -283,6 +310,7 @@ export async function getTicketWithMessages(
 
   return {
     id: ticket.id,
+    number: ticket.number,
     mailboxConnectionId: ticket.mailboxConnectionId,
     source: ticket.source,
     mailboxProvider: ticket.mailboxProvider,
@@ -305,6 +333,8 @@ export async function getTicketWithMessages(
       approvalId: message.approvalId,
       senderEmail: message.senderEmail,
       senderName: message.senderName,
+      recipients: message.recipients,
+      providerMessageId: message.providerMessageId,
       isWebSubmission: ticket.source === "web" && message.direction === "inbound" && message.providerMessageId.startsWith("web-"),
       body: message.body,
       draftBody: message.draftBody,
@@ -373,7 +403,7 @@ export async function searchAssignableUsers(
 }
 
 export async function listRelatedTickets(ticket: Pick<TicketWithMessages, "id" | "requesterEmail">, viewer: TicketViewer) {
-  return db.select({ id: tickets.id, subject: tickets.subject }).from(tickets)
+  return db.select({ id: tickets.id, number: tickets.number, subject: tickets.subject }).from(tickets)
     .where(and(visibilityFilter(viewer), eq(tickets.requesterEmail, ticket.requesterEmail), ne(tickets.id, ticket.id)))
     .orderBy(desc(tickets.createdAt), desc(tickets.id)).limit(5);
 }

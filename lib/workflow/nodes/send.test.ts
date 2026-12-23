@@ -2,12 +2,12 @@ import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { and, eq } from "drizzle-orm";
 import { db } from "@/lib/db/client";
-import { ticketMessages, ticketSendAttempts, tickets } from "@/lib/db/schema";
+import { ticketApprovals, ticketMessages, ticketSendAttempts, tickets } from "@/lib/db/schema";
 import { ingestMessage } from "@/lib/ingestion/ingest-message";
 import { getMailboxConnection } from "@/lib/mailbox/connection";
 import { createMicrosoftGraphTransport } from "@/lib/mail/transports/microsoft-graph";
 import { addInboundMessage, createTestTicket } from "@/lib/test-helpers/tickets";
-import type { MailTransport } from "@/lib/mail/transport";
+import { ReplyPreparationError, type MailTransport } from "@/lib/mail/transport";
 import type { WorkflowState } from "../state";
 import { SendFailedError, sendNode } from "./send";
 
@@ -50,6 +50,8 @@ describe("send node", () => {
   beforeEach(async () => {
     ticketId = await createTestTicket({ subject: "Login is not working" });
     await addInboundMessage(ticketId, "I cannot sign in.", "<inbound-1@mail.example.test>");
+    await db.update(ticketMessages).set({ recipients: { from: { address: "customer@example.test" }, replyTo: [], to: [], cc: [] } })
+      .where(eq(ticketMessages.ticketId, ticketId));
     approvalId = randomUUID();
   });
 
@@ -89,7 +91,7 @@ describe("send node", () => {
     overrideAction: null,
   };
 
-  it("rebinds a web draft, then uses createReply on the customer's email", async () => {
+  it("rebinds a web draft, then uses a reply draft on the customer's email", async () => {
     const syntheticThread = "web-" + randomUUID();
     const syntheticMessage = "web-" + randomUUID();
     const [ticket] = await db.update(tickets).set({ source: "web", providerThreadId: syntheticThread })
@@ -101,7 +103,9 @@ describe("send node", () => {
     const conversationId = randomUUID();
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(Response.json({ id: "web-first-draft", conversationId, internetMessageId: "<first@example.test>" }))
-      .mockResolvedValueOnce(Response.json({ id: "web-second-draft" }));
+      .mockResolvedValueOnce(Response.json({ value: [{ id: "customer/id" }] }))
+      .mockResolvedValueOnce(Response.json({ id: "web-second-draft", conversationId }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
     vi.stubGlobal("fetch", fetchMock);
 
     const first = state();
@@ -125,8 +129,35 @@ describe("send node", () => {
     await expect(sendNode(second, { ...approve, approvalId: randomUUID() }, transport)).resolves.toMatchObject({ delivery: "drafted" });
     expect(fetchMock.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([
       "/v1.0/users/support%40example.test/messages",
-      "/v1.0/users/support%40example.test/messages/customer%2Fid/createReply",
+      "/v1.0/users/support%40example.test/messages",
+      "/v1.0/users/support%40example.test/messages/customer%2Fid/createReplyAll",
+      "/v1.0/users/support%40example.test/messages/web-second-draft",
     ]);
+  });
+
+  it("reuses the approved recipient lists after a clean failure", async () => {
+    const recipients = { to: [{ address: "other@example.test" }], cc: [{ address: "copy@example.test" }] };
+    await db.insert(ticketApprovals).values({
+      id: approvalId, ticketId, graphThreadId: "thread-1", kind: "send_email",
+      status: "decided", decision: "approve", confidence: "1", proposal: { recipients },
+    });
+    const transport = fakeTransport();
+    const send = vi.spyOn(transport, "send").mockRejectedValueOnce(new ReplyPreparationError("Could not prepare reply."));
+    await expect(sendNode(state(), { ...approve, approvalId }, transport)).rejects.toThrow(SendFailedError);
+    await expect(sendNode(state(), { ...approve, approvalId }, transport)).resolves.toMatchObject({ delivery: "sent" });
+    expect(send).toHaveBeenCalledTimes(2);
+    for (const [message] of send.mock.calls) expect(message).toMatchObject(recipients);
+    const [row] = await db.select().from(ticketMessages).where(eq(ticketMessages.approvalId, approvalId));
+    expect(row.recipients).toMatchObject(recipients);
+  });
+
+  it("sends nothing when nobody chose recipients and the full list cannot be read", async () => {
+    await db.update(ticketMessages).set({ recipients: null }).where(eq(ticketMessages.ticketId, ticketId));
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 503 })));
+    const transport = fakeTransport();
+    await expect(sendNode(state(), { ...approve, approvalId }, transport)).rejects.toBeInstanceOf(SendFailedError);
+    expect(transport.sent).toHaveLength(0);
+    expect(await db.select().from(ticketSendAttempts).where(eq(ticketSendAttempts.approvalId, approvalId))).toHaveLength(0);
   });
 
   it("sends the draft, threading it onto the last inbound message", async () => {
@@ -136,7 +167,7 @@ describe("send node", () => {
 
     expect(transport.sent).toHaveLength(1);
     expect(transport.sent[0]).toMatchObject({
-      to: "customer@example.test",
+      to: [{ address: "customer@example.test" }],
       subject: "Re: Login is not working",
       bodyText: "Reset your password.",
       inReplyTo: "<inbound-1@mail.example.test>",

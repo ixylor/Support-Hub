@@ -1,3 +1,4 @@
+import { parseTicketNumber } from "@/lib/tickets/reference";
 import { and, eq, sql } from "drizzle-orm";
 import { db, lockDb } from "@/lib/db/client";
 import {
@@ -157,6 +158,23 @@ export async function ingestMessage(
         .limit(1);
     }
 
+    if (!existingTicket && currentConnection) {
+      const reference = /\[(IMD-\d+|#[0-9a-f]{8})\]\s*$/i.exec(message.subject)?.[1];
+      const number = reference?.startsWith("#") ? null : parseTicketNumber(reference ?? "");
+      if (reference && (number || reference.startsWith("#"))) {
+        const matches = await tx.select({ id: tickets.id, status: tickets.status }).from(tickets)
+          .innerJoin(mailboxConnections, eq(tickets.mailboxConnectionId, mailboxConnections.id))
+          .where(and(
+            eq(tickets.source, "web"),
+            eq(mailboxConnections.provider, currentConnection.provider),
+            sql`lower(${mailboxConnections.mailboxAddress}) = lower(${currentConnection.mailboxAddress})`,
+            sql`lower(${tickets.requesterEmail}) = lower(${message.senderEmail})`,
+            number ? eq(tickets.number, number) : sql`left(${tickets.id}::text, 8) = ${reference.slice(1).toLowerCase()}`,
+          )).limit(2);
+        if (matches.length === 1) [existingTicket] = matches;
+      }
+    }
+
     let ticketId: string;
     let isReply = Boolean(existingTicket);
     if (existingTicket) {
@@ -220,6 +238,8 @@ export async function ingestMessage(
         ticketId,
         direction: "inbound",
         senderEmail: message.senderEmail,
+        senderName: message.recipients?.from?.name,
+        recipients: message.recipients,
         body: message.bodyText,
         bodyHtml: message.bodyHtml ?? null,
         providerMessageId: message.providerMessageId,

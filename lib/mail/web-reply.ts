@@ -3,8 +3,9 @@ import { tickets } from "@/lib/db/schema";
 import type { TicketTransaction } from "@/lib/tickets/locks";
 import { ticketReference } from "@/lib/tickets/reference";
 
-export function webReplySubject(ticketId: string, subject: string): string {
-  return "Re: " + subject + " [#" + ticketReference(ticketId) + "]";
+export function webReplySubject(number: number, subject: string, legacyTicketId?: string): string {
+  const reference = legacyTicketId ? "#" + legacyTicketId.slice(0, 8).toUpperCase() : ticketReference(number);
+  return "Re: " + subject + " [" + reference + "]";
 }
 
 export async function bindWebReplyThread(

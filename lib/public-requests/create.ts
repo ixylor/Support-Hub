@@ -36,7 +36,7 @@ export function createPublicRequest(request: PublicRequest, ipHash: string) {
       requesterEmail: request.email,
       subject: request.subject,
       providerThreadId: "web-" + randomUUID(),
-    }).returning({ id: tickets.id });
+    }).returning({ id: tickets.id, number: tickets.number });
     await tx.insert(ticketMessages).values({
       ticketId: ticket.id,
       direction: "inbound",
@@ -53,6 +53,6 @@ export function createPublicRequest(request: PublicRequest, ipHash: string) {
     });
     const claim = await claimWorkflowRun(ticket.id, "new_ticket", tx);
     if (claim.code !== "claimed") throw new Error("A new support request could not claim its workflow.");
-    return { status: "created", id: ticket.id } as const;
+    return { status: "created", number: ticket.number } as const;
   });
 }

@@ -14,6 +14,7 @@ import {
 
 import { capturePage, uiViewports, uiThemes, waitForInteractive } from "./helpers/ui";
 import { seedCredentialAccount } from "./helpers/credential-account";
+import { replyDocumentFromText } from "@/lib/mail/reply-document";
 
 const agentEmail = "e2e-tickets-agent@example.com";
 const otherAgentEmail = "e2e-tickets-other-agent@example.com";
@@ -122,7 +123,7 @@ test("an agent can view the message thread of a ticket assigned to them", async 
     await waitForInteractive(ticketLink);
     await ticketLink.click();
 
-    await page.getByRole("button", { name: /customer@example.com.*Customer/ }).click();
+    await page.getByRole("button", { name: /customer@example.com.*Customer/, expanded: false }).click();
     const emailRegion = page.getByRole("region", { name: "Email", exact: true });
     await expect(emailRegion.getByText("I can't log in, it says my password is wrong.")).toBeVisible();
     await expect(
@@ -512,6 +513,7 @@ for (const phone of [false, true]) {
       await signIn(page, adminEmail);
       const actions: string[] = [];
       await page.route(`**/api/tickets/${ticketId}/reply`, async (route) => {
+        if (route.request().method() === "GET") return route.continue();
         const { action, document } = route.request().postDataJSON();
         actions.push(action);
         if (action !== "improve") {
@@ -561,6 +563,9 @@ for (const phone of [false, true]) {
         .where(eq(tickets.id, ticketId)).returning();
       await db.update(mailboxConnections).set({ status: "active", sendMode: "draft" })
         .where(eq(mailboxConnections.id, ticket.mailboxConnectionId));
+      await db.update(ticketMessages).set({
+        recipients: { from: { address: "customer@example.com" }, replyTo: [], to: [{ address: "customer@example.com" }], cc: [] },
+      }).where(eq(ticketMessages.ticketId, ticketId));
       const [inbound] = await db.select({ id: ticketMessages.id }).from(ticketMessages)
         .where(and(eq(ticketMessages.ticketId, ticketId), eq(ticketMessages.direction, "inbound")));
       const [run] = await db.insert(workflowRuns).values({
@@ -574,7 +579,9 @@ for (const phone of [false, true]) {
 
       // Control when the worker starts and finishes so both UI states can be observed.
       await page.route(`**/api/tickets/${ticketId}/approvals/${approval.id}`, async (route) => {
-        expect(route.request().postDataJSON()).toEqual({ decision: "approve" });
+        expect(route.request().postDataJSON()).toEqual({
+          decision: "approve", recipients: { to: [{ address: "customer@example.com" }], cc: [] },
+        });
         await db.transaction(async (tx) => {
           await tx.update(ticketApprovals).set({
             status: "decided", decision: "approve", decidedAt: new Date(), decidedByUserId: adminId,
@@ -664,3 +671,213 @@ test("new activity preserves an unsent reply", async ({ page }) => {
     await teardown();
   }
 });
+
+for (const [device, viewport] of Object.entries({
+  laptop: { width: 1280, height: 720 },
+  desktop: { width: 1440, height: 900 },
+  phone: { width: 390, height: 844 },
+})) {
+  for (const mode of ["manual", "proposed"] as const) {
+    test(`shows and submits ${mode} recipients and opens ticket numbers on ${device}`, async ({ page }) => {
+      test.setTimeout(60_000);
+      await page.setViewportSize(viewport);
+      const assignee = await userIdFor(adminEmail);
+      const { ticketIds: [id], teardown } = await seedTickets([{
+        subject: "Recipient review request", assignTo: assignee, withMessages: true,
+        mailboxAddress: crypto.randomUUID() + "@support.test",
+      }]);
+      try {
+        const [ticket] = await db.select().from(tickets).where(eq(tickets.id, id));
+        await db.update(mailboxConnections).set({ status: "active", sendMode: "send" })
+          .where(eq(mailboxConnections.id, ticket.mailboxConnectionId));
+        const cc = [{ address: "colleague@support.test" }, { address: "billing@support.test" }, { address: "team@support.test" }];
+        await db.update(ticketMessages).set({
+          recipients: { from: { address: "customer@example.com" }, replyTo: [],
+            to: [{ address: "customer@example.com" }], cc },
+        }).where(eq(ticketMessages.ticketId, id));
+        await db.update(ticketMessages).set({ senderName: "Customer Name" })
+          .where(and(eq(ticketMessages.ticketId, id), eq(ticketMessages.direction, "inbound")));
+
+        let endpoint = "/api/tickets/" + id + "/reply";
+        if (mode === "proposed") {
+          const [approval] = await db.insert(ticketApprovals).values({
+            ticketId: id, graphThreadId: "test:" + id, kind: "send_email",
+            proposal: { body: "Here is the fix." }, confidence: "1",
+          }).returning();
+          await db.update(tickets).set({ status: "pending_review" }).where(eq(tickets.id, id));
+          endpoint = "/api/tickets/" + id + "/approvals/" + approval.id;
+        }
+        await page.route("**" + endpoint, async (route) => {
+          if (route.request().method() !== "POST") return route.continue();
+          await route.fulfill({ json: { ok: true, delivery: "sent" } });
+        });
+        await page.route(`**/api/tickets/${id}/reply`, async (route) => {
+          if (route.request().method() !== "POST" || route.request().postDataJSON().action !== "improve") return route.fallback();
+          await route.fulfill({ json: { document: replyDocumentFromText("The settings should now work."), changed: true } });
+        });
+        await page.addInitScript(() => {
+          Object.defineProperty(navigator, "clipboard", { value: {
+            async writeText(value: string) { document.documentElement.dataset.copied = value; },
+          } });
+        });
+
+        const reference = "IMD-" + ticket.number;
+        await page.goto("/t/" + reference);
+        await expect(page).toHaveURL(/\/login\?ticket=/);
+        await waitForInteractive(page.getByLabel("Email"));
+        await page.getByLabel("Email").fill(adminEmail);
+        await page.getByLabel("Password").fill(password);
+        await page.getByRole("button", { name: "Sign in" }).click();
+        await expect(page).toHaveURL(new RegExp("/dashboard/tickets/" + id + "$"));
+        await expect(page).toHaveTitle(new RegExp(reference));
+
+        const referenceBadge = page.getByRole("button", { name: "Copy " + reference + " with subject and link" });
+        if (device === "phone") {
+          const subject = page.getByRole("heading", { name: ticket.subject });
+          expect((await referenceBadge.boundingBox())?.x).toBe((await subject.boundingBox())?.x);
+        }
+        await referenceBadge.click();
+        const link = new URL("/t/" + reference, page.url()).href;
+        await expect(page.locator("html")).toHaveAttribute("data-copied", reference + " " + ticket.subject + " " + link);
+        await page.getByRole("button", { name: "Ticket actions", exact: true }).click();
+        await page.getByRole("menuitem", { name: "Copy ticket number" }).click();
+        await expect(page.locator("html")).toHaveAttribute("data-copied", reference);
+        await page.goto("/t/" + ticket.number);
+        await expect(page).toHaveURL(new RegExp("/dashboard/tickets/" + id + "$"));
+
+        const manual = mode === "manual";
+        const phone = device === "phone";
+        const dock = manual ? page.getByRole("region", { name: "Reply to customer" })
+          : phone ? page.getByRole("dialog", { name: "Your reply" }) : page.getByTestId("approval-panel");
+        const fields = dock.getByRole("group", { name: "Reply recipients" });
+        const reply = dock.getByRole("textbox", { name: manual ? "Manual reply" : "Reply" });
+        const warning = dock.getByRole("alert").filter({ hasText: "Customer Name won't receive this reply." });
+        async function openDock() {
+          if (!manual && phone) await page.getByRole("button", { name: "Read the reply" }).click();
+          await expect(fields.getByRole("button", { name: "Edit" })).toBeEnabled();
+        }
+        async function expectActionsInViewport(edited = false) {
+          const actions = manual ? ["Draft with agent", "Send"] : [edited ? "Send edited reply" : "Approve and send", "Ask for changes", "Take over"];
+          for (const name of actions) await expect(dock.getByRole("button", { name, exact: true })).toBeInViewport({ ratio: 1 });
+          if (manual && phone) {
+            expect((await dock.boundingBox())!.height).toBeLessThanOrEqual(viewport.height * 0.6);
+            const firstMessage = page.getByRole("region", { name: "Conversation" }).getByRole("article").first();
+            await expect(firstMessage.getByText("Customer Name", { exact: true })).toBeInViewport({ ratio: 1 });
+          }
+        }
+        async function replaceCustomer() {
+          await fields.getByRole("button", { name: "Remove customer@example.com from To" }).click();
+          await expect(fields.getByRole("button", { name: "Done" })).toBeDisabled();
+          await expect(warning).toBeInViewport({ ratio: 1 });
+          await fields.getByRole("textbox", { name: "Add To address" }).fill("replacement@example.com");
+          await fields.getByRole("button", { name: "Add to To" }).click();
+        }
+
+        await openDock();
+        await expect(fields.getByRole("button", { name: "Customer Name (Customer)" })).toBeVisible();
+        await expect(fields.getByRole("button", { name: "colleague@support.test (Colleague)" })).toBeVisible();
+        await expect(fields.getByText(/^\+[12] more Cc recipients$/).filter({ visible: true })).toBeVisible();
+        await expect(fields.getByRole("textbox", { name: "Add To address" })).toHaveCount(0);
+        await expect(warning).toHaveCount(0);
+        await expectActionsInViewport();
+        await fields.getByRole("button", { name: "Edit" }).click();
+        await expectActionsInViewport();
+        await fields.getByRole("button", { name: "Done" }).click();
+
+        if (manual) await reply.fill("Here is the fix.");
+        await dock.getByRole("button", { name: "Improve writing" }).click();
+        await dock.getByRole("button", { name: "Show changes" }).click();
+        await expect(dock.getByRole("region", { name: "Writing changes" })).toBeVisible();
+        await expectActionsInViewport(true);
+
+        await fields.getByRole("button", { name: "Edit" }).click();
+        await expect(fields.getByRole("textbox", { name: "Add Cc address" })).toBeVisible();
+        await expectActionsInViewport(true);
+        await replaceCustomer();
+        await expectActionsInViewport(true);
+        await fields.getByRole("button", { name: "Done" }).click();
+        await expect(warning).toBeInViewport({ ratio: 1 });
+        await expect(dock.getByRole("region", { name: "Writing changes" })).toBeVisible();
+        await expectActionsInViewport(true);
+        await dock.getByRole("button", { name: "Undo" }).filter({ hasText: "Undo" }).click();
+        await expectActionsInViewport();
+        await fields.getByRole("button", { name: "Edit" }).click();
+        await expect(warning).toBeInViewport({ ratio: 1 });
+        await expectActionsInViewport();
+        await fields.getByRole("button", { name: "Done" }).click();
+
+        const send = dock.getByRole("button", { name: manual ? "Send" : "Approve and send", exact: true });
+        const submitted = page.waitForRequest((request) =>
+          request.method() === "POST" && request.url().endsWith(endpoint) && request.postDataJSON().action !== "improve");
+        // The background worker may mark the fake mailbox as failing before submission.
+        await expect(async () => {
+          await db.update(mailboxConnections).set({ status: "active" }).where(eq(mailboxConnections.id, ticket.mailboxConnectionId));
+          if (await dock.getByText("The mailbox that received this ticket is disconnected.", { exact: true }).isVisible()) {
+            await page.reload();
+            await openDock();
+            await fields.getByRole("button", { name: "Edit" }).click();
+            await replaceCustomer();
+            if (manual) await reply.fill("Here is the fix.");
+          }
+          await send.click({ timeout: 2_000 });
+        }).toPass();
+        expect((await submitted).postDataJSON()).toMatchObject({
+          ...(mode === "proposed" && { decision: "approve" }),
+          recipients: { to: [{ address: "replacement@example.com" }], cc },
+        });
+      } finally {
+        await teardown();
+      }
+    });
+  }
+}
+
+for (const phone of [false, true]) {
+  test.describe(`sent recipient badges on ${phone ? "phone" : "desktop"}`, () => {
+    test.use({ viewport: phone ? { width: 390, height: 844 } : { width: 1440, height: 900 }, hasTouch: phone });
+
+    test("shows recipients on a collapsed reply and flags a sent reply that omits the customer", async ({ page }) => {
+      const agentId = await userIdFor(agentEmail);
+      const mailboxAddress = "support@badge-check.test";
+      const subject = "Follow-up about account access";
+      const { ticketIds: [ticketId], teardown } = await seedTickets([{ subject, assignTo: agentId, mailboxAddress }]);
+      try {
+        const base = {
+          ticketId, direction: "outbound", delivery: "sent", senderEmail: mailboxAddress,
+          sentVia: "support_hub",
+        } as const;
+        const colleague = { address: "billing@badge-check.test", name: "Billing" };
+        const details = { from: { address: mailboxAddress }, replyTo: [], cc: [colleague] };
+        await db.insert(ticketMessages).values([
+          { ...base, body: "We are looking into it.", providerMessageId: crypto.randomUUID(), sentAt: new Date(1),
+            recipients: { ...details, to: [{ address: "customer@example.com", name: "Customer Name" }] } },
+          { ...base, body: "Can you look into this?", providerMessageId: crypto.randomUUID(), sentAt: new Date(2),
+            recipients: { ...details, to: [{ address: "partner@example.org", name: "Partner" }] } },
+        ]);
+
+        await signIn(page, agentEmail);
+        await page.goto("/dashboard/tickets");
+        const row = page.getByTestId("ticket-row").filter({ has: page.getByRole("link", { name: subject }) });
+        await expect(row.getByText("Customer not included")).toBeVisible();
+        const link = row.getByRole("link", { name: subject });
+        await waitForInteractive(link);
+        await link.click();
+
+        const conversation = page.getByRole("region", { name: "Conversation" });
+        const [first, latest] = [conversation.getByRole("article").first(), conversation.getByRole("article").last()];
+        await expect(first.getByRole("button", { name: /support@badge-check\.test.*Support/ })).toHaveAttribute("aria-expanded", "false");
+        const customer = first.getByRole("button", { name: "Customer Name (Customer)" });
+        await expect(customer).toBeVisible();
+        await expect(first.getByRole("button", { name: "Billing (Colleague)" })).toBeVisible();
+        await expect(latest.getByRole("button", { name: "Partner (External)" })).toBeVisible();
+        await expect(latest.getByText("Customer not included")).toBeVisible();
+
+        if (phone) await customer.tap();
+        else await customer.hover();
+        await expect(page.getByRole("tooltip").getByText("customer@example.com")).toBeVisible();
+      } finally {
+        await teardown();
+      }
+    });
+  });
+}

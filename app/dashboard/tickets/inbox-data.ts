@@ -14,10 +14,12 @@ export async function loadInbox(viewer: TicketViewer) {
     mailboxes.set(id, { id, address, lastPolledAt: ticket.lastPolledAt ?? null });
     return {
       id: ticket.id,
+      number: ticket.number,
       subject: ticket.subject,
       requesterEmail: ticket.requesterEmail,
       senderName: ticket.senderName ?? null,
       preview: ticket.preview ?? null,
+      customerNotIncluded: ticket.customerNotIncluded ?? false,
       approvalKind: ticket.approvalKind,
       status: ticket.status,
       priority: ticket.priority,

@@ -1,3 +1,4 @@
+import { validateReplyRecipients } from "@/lib/mail/recipients";
 import { NextResponse } from "next/server";
 import { eq, sql } from "drizzle-orm";
 import { fromDrizzle } from "pg-boss";
@@ -74,7 +75,7 @@ export async function POST(
     return badRequest("Request body must be valid JSON.");
   }
 
-  const { decision, editedBody, document, feedback, overrideAction } = (body ?? {}) as Record<
+  const { decision, editedBody, document, feedback, overrideAction, recipients: recipientInput } = (body ?? {}) as Record<
     string,
     unknown
   >;
@@ -108,9 +109,14 @@ export async function POST(
     return badRequest("An override requires an action.");
   }
 
+  const recipients = validateReplyRecipients(recipientInput);
+  if (recipientInput !== undefined && (!recipients || approval.kind !== "send_email" || (decision !== "approve" && decision !== "edit"))) {
+    return badRequest("Enter valid recipients and at least one To address.");
+  }
   const verdict: Verdict = {
     decision: decision as ApprovalDecision,
     editedBody: editedText || null,
+    ...(recipients && { recipients }),
     ...(editedDocument && { editedBodyHtml: replyDocumentToHtml(editedDocument) }),
     feedback: typeof feedback === "string" && feedback.trim() !== "" ? feedback : null,
     overrideAction:

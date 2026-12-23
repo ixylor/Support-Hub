@@ -75,6 +75,38 @@ describe("tickets queries", () => {
     expect(await listTickets(admin)).toEqual([]);
   });
 
+  it("flags a known customer omission only when the newest message is a sent reply", async () => {
+    const [ticket] = await db.insert(tickets).values({
+      subject: "Password reset", requesterEmail: "customer@example.com", mailboxConnectionId: connectionId,
+      providerThreadId: crypto.randomUUID(),
+    }).returning();
+    const colleague = { address: "colleague@example.com" };
+    const details = { from: { address: "support@example.com" }, to: [colleague], cc: [], replyTo: [] };
+    const [reply] = await db.insert(ticketMessages).values({
+      ticketId: ticket.id, direction: "outbound", delivery: "sent", senderEmail: "support@example.com",
+      body: "Can you look into this?", providerMessageId: crypto.randomUUID(), recipients: details, sentAt: new Date(1),
+    }).returning();
+    async function warning() {
+      const [row] = await listTickets(admin, "all", { includeInboxPreview: true });
+      return row.customerNotIncluded;
+    }
+
+    expect(await warning()).toBe(true);
+    await db.update(ticketMessages).set({ delivery: "drafted" }).where(eq(ticketMessages.id, reply.id));
+    expect(await warning()).toBe(false);
+    await db.update(ticketMessages).set({ delivery: "sent", recipients: null }).where(eq(ticketMessages.id, reply.id));
+    expect(await warning()).toBe(false);
+    await db.update(ticketMessages).set({ recipients: { ...details, cc: [{ address: "CUSTOMER@example.com" }] } })
+      .where(eq(ticketMessages.id, reply.id));
+    expect(await warning()).toBe(false);
+    await db.update(ticketMessages).set({ recipients: details }).where(eq(ticketMessages.id, reply.id));
+    await db.insert(ticketMessages).values({
+      ticketId: ticket.id, direction: "inbound", senderEmail: "customer@example.com",
+      body: "An update", providerMessageId: crypto.randomUUID(), sentAt: new Date(2),
+    });
+    expect(await warning()).toBe(false);
+  });
+
   it("aggregates message counts and last activity, newest first", async () => {
     const [older] = await db
       .insert(tickets)

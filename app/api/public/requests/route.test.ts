@@ -73,7 +73,7 @@ describe("POST /api/public/requests", () => {
   it("returns a normal receipt for the honeypot without writing anything", async () => {
     const response = await post({ website: "filled", token: "" });
     expect(response.status).toBe(201);
-    expect(await response.json()).toEqual({ ok: true, reference: expect.stringMatching(/^[A-F0-9]{8}$/) });
+    expect(await response.json()).toEqual({ ok: true, reference: expect.stringMatching(/^IMD-[0-9]+$/) });
     expect(await db.select().from(tickets).where(eq(tickets.subject, subject))).toEqual([]);
     expect(await db.select().from(webSubmissions)).toEqual([]);
   });
@@ -128,7 +128,7 @@ describe("POST /api/public/requests", () => {
     for (const ticket of rows) {
       expect(ticket).toMatchObject({ source: "web", requesterEmail: "customer@example.test",
         mailboxConnectionId: mailboxId, providerThreadId: expect.stringMatching(/^web-/) });
-      expect(receipts).toContainEqual({ ok: true, reference: ticket.id.slice(0, 8).toUpperCase() });
+      expect(receipts).toContainEqual({ ok: true, reference: "IMD-" + ticket.number });
       const [message, ...others] = await db.select().from(ticketMessages).where(eq(ticketMessages.ticketId, ticket.id));
       expect(others).toHaveLength(0);
       expect(message).toMatchObject({

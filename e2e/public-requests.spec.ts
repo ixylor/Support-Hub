@@ -53,7 +53,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 800 
       await expect(page.getByRole("heading", { name: "We have your message" })).toBeFocused();
       const [ticket] = await db.select().from(tickets).where(eq(tickets.requesterEmail, email));
       expect(ticket.source).toBe("web");
-      await expect(page.getByText("Ticket reference")).toContainText(ticket.id.slice(0, 8).toUpperCase());
+      await expect(page.getByText("Ticket reference")).toContainText("IMD-" + ticket.number);
       await expect(page.getByText("We'll reply to " + email + ". Replies to that email go to the same request.")).toBeVisible();
       await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(viewport.width);
     } finally {

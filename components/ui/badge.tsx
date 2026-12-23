@@ -8,6 +8,10 @@ const badgeVariants = cva(
   {
     variants: {
       variant: {
+        customer: "bg-success-subtle text-success",
+        colleague: "bg-muted text-foreground",
+        external: "bg-info-subtle text-info",
+        warning: "bg-warning-subtle text-warning-foreground",
         default: "text-foreground [a]:hover:text-foreground/70",
         secondary: "text-secondary-foreground [a]:hover:text-foreground",
         destructive:

@@ -17,8 +17,9 @@ const now = Date.parse("2026-12-22T12:00:00Z");
 
 function row(id: string, status: InboxRow["status"], at: string): InboxRow {
   return {
+    number: 1042,
     id: id.replaceAll(" ", "-"), status, subject: id, lastMessageAt: new Date(at), requesterEmail: "hannah@example.test", senderName: "Hannah",
-    preview: null, approvalKind: null, category: "technical", priority: null, assigneeId: status === "new" ? "viewer" : null,
+    preview: null, customerNotIncluded: false, approvalKind: null, category: "technical", priority: null, assigneeId: status === "new" ? "viewer" : null,
     mailbox, mailboxProvider: "microsoft", source: "email",
   };
 }

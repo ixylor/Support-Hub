@@ -88,6 +88,9 @@ describe("google workspace provider", () => {
               headers: [
                 { name: "From", value: "Customer <customer@example.com>" },
                 { name: "Subject", value: "Help needed" },
+                { name: "Reply-To", value: "reply@example.com" },
+                { name: "To", value: '"Support, Day" <desk@example.com>, extra@example.com' },
+                { name: "Cc", value: "Copy <copy@example.com>" },
               ],
               parts: [
                 { mimeType: "text/plain", body: { data: base64url("Hello there") } },
@@ -112,6 +115,11 @@ describe("google workspace provider", () => {
         providerMessageId: "msg-1",
         providerThreadId: "thread-1",
         senderEmail: "customer@example.com",
+        recipients: {
+          from: { address: "customer@example.com", name: "Customer" }, replyTo: [{ address: "reply@example.com" }],
+          to: [{ address: "desk@example.com", name: "Support, Day" }, { address: "extra@example.com" }],
+          cc: [{ address: "copy@example.com", name: "Copy" }],
+        },
         subject: "Help needed",
         bodyText: "Hello there",
         bodyHtml: "<p>Hello <b>there</b></p>",

@@ -1,102 +1,118 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { getAccessToken } from "@/lib/mailbox/access-token";
+import { afterEach, expect, it, vi } from "vitest";
 import type { MailboxConnection } from "@/lib/mailbox/connection";
+import { ReplyPreparationError } from "../transport";
 import { createMicrosoftGraphTransport } from "./microsoft-graph";
 
-vi.mock("@/lib/mailbox/access-token", () => ({ getAccessToken: vi.fn(async () => "app-token") }));
+vi.mock("@/lib/mailbox/access-token", () => ({ getAccessToken: vi.fn(async () => "test-token") }));
 
-const numberedReply = "Please check:\n1. Confirm a < b\n2. Restart.";
-const formattedList = '<ol style="margin-top:0;margin-bottom:0"><li>Confirm a &lt; b</li><li>Restart.</li></ol>';
-const customHtml = "<p><strong>Custom reply</strong></p>";
+afterEach(() => vi.unstubAllGlobals());
 
-describe("Microsoft Graph transport", () => {
-  afterEach(() => vi.unstubAllGlobals());
+const mailbox: MailboxConnection = {
+  id: "mailbox", provider: "microsoft", authMode: "application", sendMode: "send", delegatedVia: null,
+  mailboxAddress: "support@example.test", encryptedRefreshToken: null, connectedByUserId: "admin",
+  status: "active", syncCursor: null, sentSyncCursor: null, lastPolledAt: null, lastError: null,
+  createdAt: new Date(), updatedAt: new Date(),
+};
+const message = {
+  to: [{ address: "customer@example.test", name: "Customer" }],
+  cc: [{ address: "colleague@example.test" }],
+  subject: "Re: Help", bodyText: "Here is the fix.", bodyHtml: "<p>Here is the fix.</p>",
+  threadId: "thread", inReplyTo: null, references: [],
+};
+const receipt = { id: "draft/id", conversationId: "thread", internetMessageId: "<reply@example.test>" };
 
-  it.each([
-    ["draft", undefined], ["send", undefined], ["draft", customHtml], ["send", customHtml],
-  ] as const)("creates the first web reply in %s mode (supplied HTML: %s)", async (sendMode, bodyHtml) => {
-    const fetchMock = vi.fn()
-      .mockResolvedValueOnce(Response.json({ id: "new/id", conversationId: "real-thread", internetMessageId: "<reply@example.test>" }))
-      .mockResolvedValueOnce(new Response(null, { status: 202 }));
-    vi.stubGlobal("fetch", fetchMock);
-    const transport = createMicrosoftGraphTransport({
-      id: "web-mailbox", provider: "microsoft", authMode: "application", sendMode, delegatedVia: null,
-      mailboxAddress: "support@example.test", encryptedRefreshToken: null, connectedByUserId: "admin",
-      status: "active", syncCursor: null, sentSyncCursor: null, lastPolledAt: null, lastError: null,
-      createdAt: new Date(), updatedAt: new Date(),
-    });
+function mockReply(draft = receipt) {
+  const fetchMock = vi.fn()
+    .mockResolvedValueOnce(Response.json({ value: [
+      { id: "old/id", sentDateTime: "2026-01-01T01:00:00Z" },
+      { id: "latest/id", sentDateTime: "2026-01-01T02:00:00Z" },
+    ] }))
+    .mockResolvedValueOnce(Response.json(draft, { status: 201 }));
+  vi.stubGlobal("fetch", fetchMock);
+  return fetchMock;
+}
 
-    await expect(transport.send({
-      to: "customer@example.test", subject: "Re: Help [#1234ABCD]", bodyText: numberedReply, bodyHtml,
-      initialWebReply: true, threadId: "web-thread", replyToProviderMessageId: "web-message",
-      inReplyTo: null, references: [],
-    })).resolves.toEqual({
-      providerMessageId: "new/id", providerThreadId: "real-thread",
-      messageIdHeader: "<reply@example.test>", delivery: sendMode === "draft" ? "drafted" : "sent",
-    });
-    const base = "https://graph.microsoft.com/v1.0/users/support%40example.test/messages";
-    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(sendMode === "send" ? [base, base + "/new%2Fid/send"] : [base]);
-    for (const [, request] of fetchMock.mock.calls) {
-      expect(request.method).toBe("POST");
-      expect(new Headers(request.headers).get("prefer")).toBe('IdType="ImmutableId"');
-    }
-    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({
-      subject: "Re: Help [#1234ABCD]",
-      toRecipients: [{ emailAddress: { address: "customer@example.test" } }],
-      body: { contentType: "HTML", content: bodyHtml ?? expect.stringContaining(formattedList) },
-    });
+it.each(["draft", "send"] as const)("sets the exact recipients in %s mode", async (sendMode) => {
+  const fetchMock = mockReply()
+    .mockResolvedValueOnce(new Response(null, { status: 204 }))
+    .mockResolvedValueOnce(new Response(null, { status: 202 }));
+  const beforeSend = vi.fn(async () => { expect(fetchMock).toHaveBeenCalledTimes(3); });
+  await expect(createMicrosoftGraphTransport({ ...mailbox, sendMode }).send({
+    ...message, onReadyToSend: beforeSend,
+  })).resolves.toEqual({
+    providerMessageId: "draft/id", delivery: sendMode === "send" ? "sent" : "drafted", messageIdHeader: receipt.internetMessageId,
   });
-
-  it("verifies and replies from the bound mailbox", async () => {
-    const fetchMock = vi.fn()
-      .mockResolvedValueOnce(Response.json({ id: "inbox" }))
-      .mockResolvedValueOnce(new Response(null, { status: 202 }));
-    vi.stubGlobal("fetch", fetchMock);
-    const mailbox: MailboxConnection = {
-      id: "personal-connection", provider: "microsoft", authMode: "application",
-      sendMode: "send", delegatedVia: null,
-      mailboxAddress: "personal+alias@example.com", encryptedRefreshToken: null,
-      connectedByUserId: "admin", status: "active", syncCursor: null, sentSyncCursor: null,
-      lastPolledAt: null, lastError: null, createdAt: new Date(), updatedAt: new Date(),
-    };
-    const transport = createMicrosoftGraphTransport(mailbox);
-    await transport.verify();
-    await expect(transport.send({
-      to: "customer@example.com", subject: "Re: Help", bodyText: numberedReply,
-      threadId: "thread", replyToProviderMessageId: "original/id", inReplyTo: null, references: [],
-    })).resolves.toMatchObject({ providerMessageId: expect.stringMatching(/^graph-sent-/), delivery: "sent" });
-
-    const base = "https://graph.microsoft.com/v1.0/users/personal%2Balias%40example.com";
-    expect(fetchMock.mock.calls[0][0]).toBe(`${base}/mailFolders/inbox?$select=id`);
-    expect(fetchMock.mock.calls[1][0]).toBe(`${base}/messages/original%2Fid/reply`);
-    expect(fetchMock.mock.calls[1][1]).toMatchObject({ method: "POST" });
-    expect(JSON.parse(fetchMock.mock.calls[1][1].body).comment).toContain(formattedList);
-    expect(getAccessToken).toHaveBeenCalledTimes(2);
-    expect(getAccessToken).toHaveBeenCalledWith(mailbox);
+  expect(new URL(fetchMock.mock.calls[0][0]).searchParams.get("$filter")).toContain("conversationId eq 'thread'");
+  expect(fetchMock.mock.calls[1][0]).toMatch(/latest%2Fid\/createReplyAll$/);
+  expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({ comment: message.bodyHtml });
+  expect(fetchMock.mock.calls[2][1].method).toBe("PATCH");
+  expect(JSON.parse(fetchMock.mock.calls[2][1].body)).toEqual({
+    toRecipients: [{ emailAddress: message.to[0] }], ccRecipients: [{ emailAddress: message.cc[0] }],
+    bccRecipients: [],
   });
+  if (sendMode === "send") {
+    expect(beforeSend).toHaveBeenCalledWith(expect.objectContaining({ providerMessageId: "draft/id" }));
+    expect(fetchMock.mock.calls[3][0]).toMatch(/draft%2Fid\/send$/);
+  } else {
+    expect(beforeSend).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  }
+  for (const [, init] of fetchMock.mock.calls) expect(new Headers(init.headers).get("prefer")).toBe('IdType="ImmutableId"');
+});
 
-  it.each([undefined, customHtml])("creates a reply draft without calling send (supplied HTML: %s)", async (bodyHtml) => {
-    const fetchMock = vi.fn().mockResolvedValue(Response.json({ id: "draft-id" }, { status: 201 }));
-    vi.stubGlobal("fetch", fetchMock);
-    const transport = createMicrosoftGraphTransport({
-      id: "shared-connection", provider: "microsoft", authMode: "delegated",
-      sendMode: "draft", delegatedVia: "agent@example.com",
-      mailboxAddress: "shared@example.com", encryptedRefreshToken: "unused",
-      connectedByUserId: "admin", status: "active", syncCursor: null, sentSyncCursor: null,
-      lastPolledAt: null, lastError: null, createdAt: new Date(), updatedAt: new Date(),
-    });
+it.each(["wrong conversation", "patch failure"])("cleans up after %s", async (failure) => {
+  const fetchMock = mockReply(failure === "wrong conversation" ? { ...receipt, conversationId: "wrong" } : receipt);
+  if (failure === "patch failure") fetchMock.mockResolvedValueOnce(new Response(null, { status: 400 }));
+  fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
+  await expect(createMicrosoftGraphTransport(mailbox).send(message)).rejects.toThrow(ReplyPreparationError);
+  expect(fetchMock.mock.calls.at(-1)).toEqual([
+    expect.stringMatching(/draft%2Fid$/), expect.objectContaining({ method: "DELETE" }),
+  ]);
+  expect(fetchMock.mock.calls.some(([url]) => url.endsWith("/send"))).toBe(false);
+});
 
-    await expect(transport.send({
-      to: "customer@example.com", subject: "Re: Help", bodyText: numberedReply, bodyHtml,
-      threadId: "thread", replyToProviderMessageId: "original/id", inReplyTo: null, references: [],
-    })).resolves.toEqual({ providerMessageId: "draft-id", messageIdHeader: null, delivery: "drafted" });
-    expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
-      "https://graph.microsoft.com/v1.0/users/shared%40example.com/messages/original%2Fid/createReply",
-      expect.objectContaining({ method: "POST" }),
-    );
-    const request = fetchMock.mock.calls[0][1];
-    expect(new Headers(request.headers).get("prefer")).toBe('IdType="ImmutableId"');
-    if (bodyHtml) expect(JSON.parse(request.body).comment).toBe(bodyHtml);
-    else expect(JSON.parse(request.body).comment).toContain(formattedList);
+it("keeps the persisted draft id when send is uncertain", async () => {
+  const fetchMock = mockReply().mockResolvedValueOnce(new Response(null, { status: 204 }))
+    .mockRejectedValueOnce(new Error("Connection closed"));
+  const onReadyToSend = vi.fn();
+  await expect(createMicrosoftGraphTransport(mailbox).send({ ...message, onReadyToSend })).rejects.toThrow("Connection closed");
+  expect(onReadyToSend).toHaveBeenCalledWith(expect.objectContaining({ providerMessageId: "draft/id" }));
+  expect(fetchMock.mock.calls.at(-1)?.[0]).toMatch(/draft%2Fid\/send$/);
+});
+
+it.each(["draft", "send"] as const)("creates the first web reply in %s mode", async (sendMode) => {
+  const fetchMock = vi.fn().mockResolvedValueOnce(Response.json(receipt))
+    .mockResolvedValueOnce(new Response(null, { status: 202 }));
+  vi.stubGlobal("fetch", fetchMock);
+  await expect(createMicrosoftGraphTransport({ ...mailbox, sendMode }).send({
+    ...message, initialWebReply: true, subject: "Re: Help [IMD-1042]",
+  })).resolves.toMatchObject({ providerMessageId: "draft/id", providerThreadId: "thread" });
+  expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
+    subject: "Re: Help [IMD-1042]", body: { contentType: "HTML", content: message.bodyHtml },
+    toRecipients: [{ emailAddress: message.to[0] }], ccRecipients: [{ emailAddress: message.cc[0] }],
   });
+});
+
+it("uses the next newest message when the newest one was removed", async () => {
+  const fetchMock = vi.fn()
+    .mockResolvedValueOnce(Response.json({ value: [
+      { id: "previous", sentDateTime: "2026-01-01T01:00:00Z" },
+      { id: "removed", sentDateTime: "2026-01-01T02:00:00Z" },
+    ] }))
+    .mockResolvedValueOnce(new Response(null, { status: 404 }))
+    .mockResolvedValueOnce(Response.json(receipt))
+    .mockResolvedValueOnce(new Response(null, { status: 204 }));
+  vi.stubGlobal("fetch", fetchMock);
+  await expect(createMicrosoftGraphTransport({ ...mailbox, sendMode: "draft" }).send(message))
+    .resolves.toMatchObject({ delivery: "drafted" });
+  expect(fetchMock.mock.calls[1][0]).toMatch(/removed\/createReplyAll$/);
+  expect(fetchMock.mock.calls[2][0]).toMatch(/previous\/createReplyAll$/);
+});
+
+it("reports an unconfirmed draft creation without calling send", async () => {
+  const fetchMock = vi.fn().mockResolvedValueOnce(Response.json({ value: [{ id: "latest" }] }))
+    .mockRejectedValueOnce(new Error("Connection closed"));
+  vi.stubGlobal("fetch", fetchMock);
+  await expect(createMicrosoftGraphTransport(mailbox).send(message)).rejects.toThrow("may have created a draft");
+  expect(fetchMock).toHaveBeenCalledTimes(2);
 });

@@ -9,22 +9,27 @@ import { replyDocumentToHtml, validateReplyDocument } from "@/lib/mail/reply-doc
 import { POST as assign } from "../assign/route";
 import { POST as decide } from "../approvals/[approvalId]/route";
 import { PATCH } from "../route";
-import { POST } from "./route";
+import { GET, POST } from "./route";
+import { ReplyPreparationError, type OutboundMessage } from "@/lib/mail/transport";
+import { ticketReference } from "@/lib/tickets/reference";
 
 const mocks = vi.hoisted(() => ({ getSession: vi.fn(), runAgent: vi.fn(), getMailTransport: vi.fn(), send: vi.fn() }));
 vi.mock("@/lib/auth/server", () => ({ auth: { api: { getSession: mocks.getSession } } }));
 vi.mock("@/lib/workflow/run-agent", () => ({ runAgent: mocks.runAgent }));
+vi.mock("@/lib/mailbox/access-token", () => ({ getAccessToken: vi.fn(async () => "test-token") }));
 vi.mock("@/lib/mail/transports", () => ({ getMailTransport: mocks.getMailTransport }));
 vi.mock("@/lib/jobs/after-response", () => ({ drainAfterResponse: vi.fn() }));
 
 let ticketId: string;
 let inboundId: string;
 const context = () => ({ params: Promise.resolve({ ticketId }) });
+const recipients = { to: [{ address: "customer@example.test" }], cc: [{ address: "colleague@example.test" }] };
+
 function request(action: string, key?: string, body = "Use the password reset link.", document?: unknown) {
   return new Request("http://localhost/reply", {
     method: "POST",
     headers: key ? { "Idempotency-Key": key } : undefined,
-    body: JSON.stringify({ action, body, document }),
+    body: JSON.stringify({ action, body, document, ...(action === "send" && { recipients }) }),
   });
 }
 
@@ -72,7 +77,7 @@ describe("ticket replies and review ordering", () => {
     expect(attempts).toHaveLength(1);
     expect(attempts[0]).toMatchObject({ status: delivery, idempotencyKey: key, messageId: first.messageId });
     const [message] = await db.select().from(ticketMessages).where(eq(ticketMessages.id, first.messageId));
-    expect(message).toMatchObject({ delivery, senderEmail: "support@example.test" });
+    expect(message).toMatchObject({ delivery, senderEmail: "support@example.test", recipients });
   });
 
   it("requires an idempotency key, and retains the claim after an unknown delivery outcome", async () => {
@@ -81,6 +86,60 @@ describe("ticket replies and review ordering", () => {
     mocks.send.mockRejectedValue(new Error("Mailbox timed out"));
     expect((await POST(request("send", key), context())).status).toBe(502);
     expect((await POST(request("send", key), context())).status).toBe(502);
+    expect(mocks.send).toHaveBeenCalledOnce();
+  });
+
+  it("returns stored recipients without reading the mailbox", async () => {
+    await db.update(ticketMessages).set({
+      recipients: { from: recipients.to[0], replyTo: [], ...recipients },
+    }).where(eq(ticketMessages.id, inboundId));
+    const response = await GET(new Request("http://localhost/reply"), context());
+    expect(await response.json()).toEqual({ recipients, unavailable: false });
+  });
+
+  it("loads and saves legacy recipients, and reports a read failure for a missing message", async () => {
+    const response = vi.fn().mockResolvedValueOnce(Response.json({
+      from: { emailAddress: { address: "colleague@example.test" } },
+      ccRecipients: [{ emailAddress: { address: "other@customer.test" } }],
+    })).mockResolvedValueOnce(new Response(null, { status: 503 }));
+    vi.stubGlobal("fetch", response);
+    const route = () => GET(new Request("http://localhost/reply"), context());
+    try {
+      const defaults = {
+        recipients: { to: recipients.to, cc: [{ address: "colleague@example.test" }, { address: "other@customer.test" }] },
+        unavailable: false,
+      };
+      expect(await (await route()).json()).toEqual(defaults);
+      expect(await (await route()).json()).toEqual(defaults);
+      expect(response).toHaveBeenCalledTimes(1);
+      await db.update(ticketMessages).set({ recipients: null }).where(eq(ticketMessages.id, inboundId));
+      expect(await (await route()).json()).toEqual({ recipients: { to: recipients.to, cc: [] }, unavailable: true });
+      const [inbound] = await db.select().from(ticketMessages).where(eq(ticketMessages.id, inboundId));
+      expect(inbound.recipients).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("can retry a clean failure with the same key", async () => {
+    const key = crypto.randomUUID();
+    mocks.send.mockRejectedValueOnce(new ReplyPreparationError("Could not prepare the reply."));
+    mocks.send.mockResolvedValueOnce({ providerMessageId: "clean-retry", messageIdHeader: null, delivery: "sent" });
+    expect((await POST(request("send", key), context())).status).toBe(502);
+    expect((await POST(request("send", key), context())).status).toBe(200);
+    expect(mocks.send).toHaveBeenCalledTimes(2);
+  });
+
+  it("records the draft id before an uncertain send and keeps the original claim", async () => {
+    const key = crypto.randomUUID();
+    mocks.send.mockImplementationOnce(async (message: OutboundMessage) => {
+      await message.onReadyToSend?.({ providerMessageId: "uncertain-draft", messageIdHeader: null, delivery: "drafted" });
+      throw new Error("Connection closed");
+    });
+    expect((await POST(request("send", key), context())).status).toBe(502);
+    expect((await POST(request("send", key), context())).status).toBe(502);
+    const [attempt] = await db.select().from(ticketSendAttempts).where(eq(ticketSendAttempts.ticketId, ticketId));
+    expect(attempt).toMatchObject({ providerMessageId: "uncertain-draft", status: "failed" });
     expect(mocks.send).toHaveBeenCalledOnce();
   });
 
@@ -136,8 +195,9 @@ describe("ticket replies and review ordering", () => {
       });
       const response = await POST(request("send", crypto.randomUUID()), context());
       expect(response.status).toBe(200);
+      const [current] = await db.select().from(tickets).where(eq(tickets.id, ticketId));
       expect(mocks.send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-        initialWebReply: true, subject: "Re: Login is not working [#" + ticketId.slice(0, 8).toUpperCase() + "]",
+        initialWebReply: true, subject: "Re: Login is not working [" + ticketReference(current.number) + "]",
       }));
       const [saved] = await db.select().from(tickets).where(eq(tickets.id, ticketId));
       expect(saved.providerThreadId).toBe(originalId);

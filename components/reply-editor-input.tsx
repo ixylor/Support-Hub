@@ -232,7 +232,7 @@ function LinkFields({ editor, onClose }: { editor: Editor; onClose: () => void }
   );
 }
 
-export default function ReplyEditorInput({ ticketId, label, placeholder, document, readOnly, onChange }: ReplyEditorProps) {
+export default function ReplyEditorInput({ ticketId, label, placeholder, document, readOnly, emptyHelpId, onChange }: ReplyEditorProps) {
   const [currentTool, setCurrentTool] = useState(0);
   const [linkOpen, setLinkOpen] = useState(false);
   const [improving, setImproving] = useState(false);
@@ -314,6 +314,7 @@ export default function ReplyEditorInput({ ticketId, label, placeholder, documen
   const improveReason = improving ? "Writing improvement is in progress."
     : readOnly ? "Wait for the current reply action to finish."
     : !status.hasText ? "Type a reply to improve it." : undefined;
+  const sharedHelpId = !improving && !readOnly && !status.hasText ? emptyHelpId : undefined;
 
   function stopImproving() {
     request.current?.abort();
@@ -390,7 +391,7 @@ export default function ReplyEditorInput({ ticketId, label, placeholder, documen
           <div role="group" aria-label="Reply tools" className={cn(replyToolbarHeight, "flex min-w-0 shrink-0 items-center border-b")}>
             <div className="flex shrink-0 items-center gap-1 px-1">
               <Button type="button" variant="ghost" size="sm" className="max-md:h-11" disabled={!!improveReason}
-                aria-busy={improving} aria-describedby={improveReason ? helpId : undefined} onClick={improve}>
+                aria-busy={improving} aria-describedby={improveReason ? sharedHelpId ?? helpId : undefined} onClick={improve}>
                 {improving
                   ? <Spinner aria-hidden="true" data-icon="inline-start" className="motion-reduce:animate-none" />
                   : <RiEditLine aria-hidden="true" data-icon="inline-start" />}
@@ -445,7 +446,7 @@ export default function ReplyEditorInput({ ticketId, label, placeholder, documen
           <EditorContent editor={editor} className="flex min-h-full flex-col whitespace-pre-wrap break-words [tab-size:4] [&_a]:underline [&_blockquote]:ml-3 [&_blockquote]:border-l-2 [&_blockquote]:pl-3 [&_ol]:list-decimal [&_ol]:pl-6 [&_ul]:list-disc [&_ul]:pl-6" />
         </div>
       </div>
-      {improveReason && <p id={helpId} className={cn("text-xs text-muted-foreground", improving && "sr-only")}>{improveReason}</p>}
+      {improveReason && !sharedHelpId && <p id={helpId} className={cn("text-xs text-muted-foreground", improving && "sr-only")}>{improveReason}</p>}
       <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
         <p role="status" aria-live="polite" aria-atomic="true" className={cn(
           (!announcement || improving || feedback?.kind === "canceled") && "sr-only",

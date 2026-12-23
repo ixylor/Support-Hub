@@ -109,6 +109,18 @@ describe("workflow run jobs", () => {
     })));
   });
 
+  it("replays changed recipients without marking the reply as edited", async () => {
+    const row = await approval("pending");
+    const recipients = { to: [{ address: "another@example.test" }], cc: [{ address: "copy@example.test" }] };
+    const verdict = { decision: "approve" as const, editedBody: null, feedback: null, overrideAction: null, recipients };
+    await decideApproval(row.id, verdict, await createTestUser());
+    const [saved] = await db.select().from(ticketApprovals).where(eq(ticketApprovals.id, row.id));
+    expect(saved).toMatchObject({ decision: "approve", editedBody: null, proposal: { recipients } });
+    getState.mockResolvedValue({ values: { pendingApproval: { id: row.id } }, next: ["gate_send_await"] });
+    await resumeWorkflowRun(row.id, true);
+    expect(invoke).toHaveBeenCalledWith(expect.objectContaining({ resume: verdict }), expect.anything());
+  });
+
   it("does not resume pending, superseded, and missing approvals", async () => {
     const pending = await approval("pending");
     const superseded = await approval("superseded");

@@ -1,5 +1,7 @@
 "use client";
 
+import { ReplyRecipientFields, ReplyRecipientWarning, useReplyRecipients } from "./reply-recipients";
+
 import { useId, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { useIsMobile } from "@/hooks/use-mobile";
@@ -32,7 +34,7 @@ const OVERRIDE_LABELS: Record<string, string> = {
 };
 
 export function ApprovalPanel({
-  ticketId, approvalId, kind, confidence, proposal, citations, saveAsDraft, mailbox, requester, mailUnavailable, blockedReason,
+  ticketId, approvalId, kind, confidence, proposal, citations, saveAsDraft, mailbox, requester, requesterName, recipientRevision, mailUnavailable, blockedReason,
 }: {
   ticketId: string;
   approvalId: string;
@@ -43,6 +45,8 @@ export function ApprovalPanel({
   saveAsDraft: boolean;
   mailbox: MailboxBadgeMailbox;
   requester: string;
+  requesterName?: string;
+  recipientRevision?: string;
   mailUnavailable?: string;
   blockedReason?: string;
 }) {
@@ -57,6 +61,7 @@ export function ApprovalPanel({
   const [resolved, setResolved] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const isSend = kind === "send_email";
+  const selection = useReplyRecipients(ticketId, requester, isSend, recipientRevision);
   const text = replyDocumentToText(document);
   const decision = isSend ? replyApprovalDecision(proposal.body ?? "", document) : "approve";
   const changed = decision === "edit";
@@ -64,14 +69,15 @@ export function ApprovalPanel({
     ? changed ? saveAsDraft ? "Save edited draft" : "Send edited reply"
       : saveAsDraft ? "Approve and save draft" : "Approve and send"
     : kind === "close" ? "Resolve ticket" : "Approve";
+  const emptyReplyReason = "Type a reply first.";
   const reason = blockedReason ?? (feedbackOpen ? (!note.trim() ? "Add a note explaining what was wrong." : undefined)
-    : (isSend ? mailUnavailable : undefined) ?? (changed && !replyDocumentHasText(document) ? "Type a reply first."
+    : (isSend ? mailUnavailable ?? selection.reason : undefined) ?? (changed && !replyDocumentHasText(document) ? emptyReplyReason
       : isSend && text.length > MAX_REPLY_TEXT ? "Reply is too long."
       : changed && !validateReplyDocument(document) ? "The reply exceeds the formatting limit." : undefined));
   const heading = isSend ? "Reply ready for you to check"
     : kind === "escalate" ? "This one needs a person" : "Needs your review";
   const confidenceLabel = Math.round(confidence * 100) + "% confidence";
-  const paused = busy || changed || note.length > 0;
+  const paused = busy || selection.edited || changed || note.length > 0;
   const work = processing.get(ticketId);
 
   async function decide(decision: ApprovalDecision, fields: Record<string, unknown> = {}) {
@@ -83,7 +89,9 @@ export function ApprovalPanel({
       const response = await fetch(`/api/tickets/${ticketId}/approvals/${approvalId}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ decision, ...fields }),
+        body: JSON.stringify({ decision, ...fields,
+          ...(isSend && (decision === "approve" || decision === "edit") && { recipients: selection.recipients }),
+        }),
       });
       const payload = (await response.json().catch(() => null)) as { error?: string } | null;
       if (!response.ok) throw new Error(payload?.error ?? "Could not record the decision.");
@@ -100,6 +108,7 @@ export function ApprovalPanel({
 
   if (resolved) return null;
 
+  const recipientWarning = isSend && <ReplyRecipientWarning recipients={selection.recipients} requester={requester} requesterName={requesterName} />;
   const controls = (
     <div className="flex shrink-0 flex-col gap-2">
       {feedbackOpen && (
@@ -140,14 +149,16 @@ export function ApprovalPanel({
   const details = (
     <div className="flex min-w-0 flex-col gap-2.5">
       {isSend && <p className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-        To {requester} {saveAsDraft ? "· Save a draft in" : "from"} <MailboxBadge mailbox={mailbox} />
+        {saveAsDraft ? "Save a draft in" : "From"} <MailboxBadge mailbox={mailbox} />
       </p>}
       {proposal.reason && <p className="break-words text-sm leading-relaxed">{proposal.reason}</p>}
       {isSend ? (
         <>
+          <ReplyRecipientFields selection={selection} requester={requester} requesterName={requesterName}
+            mailboxAddress={mailbox.address} disabled={!!busy} />
           <Separator />
           <ReplyEditor ticketId={ticketId} label="Reply" document={document} readOnly={!!busy}
-            onChange={setDocument} placeholder={"Reply to " + requester} />
+            emptyHelpId={reason === emptyReplyReason ? helpId : undefined} onChange={setDocument} placeholder="Write a reply" />
         </>
       ) : proposal.body && (
         <div className="max-h-[16dvh] overflow-y-auto whitespace-pre-wrap break-words text-sm leading-relaxed">
@@ -171,7 +182,7 @@ export function ApprovalPanel({
   if (mobile && isSend) {
     return (
       <section data-testid="approval-panel" data-pause-ticket-refresh={paused ? "" : undefined}
-        className="border-t border-tint-border bg-tint px-4 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))]">
+        className="shrink-0 border-t border-tint-border bg-tint px-4 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))]">
         <div className="flex items-baseline justify-between gap-2 text-tint-ink">
           <h2 className="font-heading font-extrabold">{heading}</h2>
           <span className="text-xs tabular-nums">{confidenceLabel}</span>
@@ -188,7 +199,8 @@ export function ApprovalPanel({
             {busy && work && <ProcessingPanel work={work} />}
             <div className={cn("min-h-0 flex-1 flex-col gap-3", busy ? "hidden" : "flex")}>
               <p className="text-xs text-muted-foreground">{confidenceLabel}</p>
-              <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto">{details}</div>
+              <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">{details}</div>
+              {recipientWarning}
               <Separator />
               {controls}
               <NewTicketActivity />
@@ -207,7 +219,8 @@ export function ApprovalPanel({
         <span className="text-xs tabular-nums">{confidenceLabel}</span>
       </div>
       <div className="flex min-h-0 min-w-0 flex-col gap-2.5 px-4 pb-4 md:px-5 md:pt-2.5">
-        <div className="flex min-h-0 flex-col gap-2.5 overflow-y-auto">{details}</div>
+        <div className="min-h-0 overflow-y-auto overscroll-contain">{details}</div>
+        {recipientWarning}
         {controls}
       </div>
     </section>

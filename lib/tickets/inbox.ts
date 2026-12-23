@@ -1,3 +1,4 @@
+import { parseTicketNumber } from "./reference";
 import type { MailboxBadgeMailbox } from "@/lib/mailbox/types";
 import { CATEGORY_LABELS, PRIORITY_LABELS, STATUS_LABELS, type TicketStatus } from "./labels";
 import type { TicketListItem, TicketViewer } from "./queries";
@@ -15,11 +16,12 @@ export const FOLDERS = [
 ] as const;
 
 export type Folder = typeof FOLDERS[number]["value"];
-export type InboxRow = Pick<TicketListItem, "id" | "subject" | "requesterEmail" | "status" | "priority" | "category" | "lastMessageAt" | "source" | "mailboxProvider"> & {
+export type InboxRow = Pick<TicketListItem, "id" | "number" | "subject" | "requesterEmail" | "status" | "priority" | "category" | "lastMessageAt" | "source" | "mailboxProvider"> & {
   assigneeId: string | null;
   mailbox: Pick<MailboxBadgeMailbox, "id" | "address">;
   senderName: string | null;
   preview: string | null;
+  customerNotIncluded: boolean;
   approvalKind: TicketListItem["approvalKind"];
 };
 
@@ -80,16 +82,17 @@ export function inboxFilters(query: URLSearchParams, fields: FilterField[]) {
 
 export function filterInbox(rows: InboxRow[], viewer: TicketViewer, folder: Folder, filters: Record<string, string>, search: string) {
   const term = search.trim().toLowerCase();
+  const number = parseTicketNumber(term);
   return rows.filter((ticket) => (
-    inFolder(ticket.status, folder) &&
-    (ticket.status !== "triaged_out" || (viewer.role === "admin" && (folder === "triaged_out" || filters.status === "triaged_out" || filters.showTriagedOut))) &&
+    (ticket.number === number || inFolder(ticket.status, folder)) &&
+    (ticket.status !== "triaged_out" || (viewer.role === "admin" && (ticket.number === number || folder === "triaged_out" || filters.status === "triaged_out" || filters.showTriagedOut))) &&
     (!filters.status || ticket.status === filters.status) &&
     (!filters.category || ticket.category === filters.category) &&
     (!filters.priority || ticket.priority === filters.priority) &&
     (!filters.mailbox || ticket.mailbox.id === filters.mailbox) &&
     (!filters.source || ticket.source === filters.source || (ticket.source === "email" && ticket.mailboxProvider === filters.source)) &&
     (!filters.assignee || (filters.assignee === "mine" ? ticket.assigneeId === viewer.id : !ticket.assigneeId)) &&
-    (!term || [ticket.senderName, ticket.requesterEmail, ticket.subject, ticket.category && CATEGORY_LABELS[ticket.category]]
+    (!term || ticket.number === number || [ticket.senderName, ticket.requesterEmail, ticket.subject, ticket.category && CATEGORY_LABELS[ticket.category]]
       .some((value) => value?.toLowerCase().includes(term)))
   ));
 }

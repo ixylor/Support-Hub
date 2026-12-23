@@ -1,3 +1,4 @@
+import type { ReplyRecipients } from "@/lib/mail/recipients";
 import { and, eq, sql } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { ticketApprovals, tickets, workflowRuns } from "@/lib/db/schema";
@@ -13,6 +14,7 @@ export type ApprovalDecision =
   | "take_over";
 
 export interface Verdict {
+  recipients?: ReplyRecipients;
   decision: ApprovalDecision;
   editedBody: string | null;
   editedBodyHtml?: string;
@@ -185,6 +187,10 @@ export async function decideApproval(
   decidedByUserId: string,
   writer: Pick<typeof db, "update"> = db
 ): Promise<void> {
+  const proposalPatch = {
+    ...(verdict.editedBodyHtml !== undefined && { editedBodyHtml: verdict.editedBodyHtml }),
+    ...(verdict.recipients && { recipients: verdict.recipients }),
+  };
   // Conditioning the UPDATE on status = 'pending' makes the double-decide
   // check atomic: two reviewers clicking at once, only one row is affected.
   const updated = await writer
@@ -193,8 +199,8 @@ export async function decideApproval(
       status: "decided",
       decision: verdict.decision,
       editedBody: verdict.editedBody,
-      ...(verdict.decision === "edit" && verdict.editedBodyHtml !== undefined && {
-        proposal: sql`${ticketApprovals.proposal} || ${JSON.stringify({ editedBodyHtml: verdict.editedBodyHtml })}::jsonb`,
+      ...(Object.keys(proposalPatch).length > 0 && {
+        proposal: sql`${ticketApprovals.proposal} || ${JSON.stringify(proposalPatch)}::jsonb`,
       }),
       feedback: verdict.feedback,
       overrideAction: verdict.overrideAction,

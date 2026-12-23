@@ -10,6 +10,7 @@ export type ReplyEditorProps = {
   placeholder: string;
   document: ReplyDocument;
   readOnly: boolean;
+  emptyHelpId?: string;
   onChange: (document: ReplyDocument) => void;
 };
 

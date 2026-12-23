@@ -1,4 +1,5 @@
 import { Command } from "@langchain/langgraph";
+import { validateReplyRecipients } from "@/lib/mail/recipients";
 import { and, eq, sql } from "drizzle-orm";
 import { azureChatClient } from "@/lib/ai/chat";
 import { db, lockDb } from "@/lib/db/client";
@@ -26,8 +27,10 @@ async function invoke(ticketId: string, thread: string, inboundId?: string, appr
       const { decision: verdict, editedBody, feedback, overrideAction, proposal } = decision;
       const editedBodyHtml = verdict === "edit" && proposal && typeof proposal === "object" &&
         "editedBodyHtml" in proposal && typeof proposal.editedBodyHtml === "string" ? proposal.editedBodyHtml : undefined;
+      const recipients = validateReplyRecipients((proposal as { recipients?: unknown } | null)?.recipients);
       await compiled.invoke(new Command({ resume: {
         decision: verdict, editedBody, feedback, overrideAction,
+        ...(recipients && { recipients }),
         ...(editedBodyHtml !== undefined && { editedBodyHtml }),
       } }), config);
       return;

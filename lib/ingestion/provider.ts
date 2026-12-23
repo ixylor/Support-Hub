@@ -1,3 +1,5 @@
+import type { MessageRecipients } from "@/lib/mail/recipients";
+
 export interface AttachmentRef {
   id: string;
   filename: string;
@@ -19,6 +21,7 @@ export interface ProviderMessage {
   providerMessageId: string;
   providerThreadId: string;
   senderEmail: string;
+  recipients?: MessageRecipients;
   subject: string;
   bodyText: string;
   bodyHtml?: string | null;
@@ -46,6 +49,7 @@ export interface MailProvider {
   getNewMessages(
     accessToken: string, cursor: string | null, mailboxAddress: string, signal?: AbortSignal
   ): Promise<FetchMessagesResult>;
+  getRecipients(accessToken: string, providerMessageId: string, mailboxAddress: string, signal?: AbortSignal): Promise<MessageRecipients>;
   listAttachments?(accessToken: string, providerMessageId: string, mailboxAddress: string): Promise<AttachmentRef[]>;
   listInlineAttachments(accessToken: string, providerMessageId: string, mailboxAddress: string): Promise<InlineAttachmentRef[]>;
   downloadAttachment(

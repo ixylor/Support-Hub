@@ -263,7 +263,7 @@ export function IntegrationsForm({
           <section className="space-y-3 border-t pt-4">
             <h2 className="font-medium">App access (admin consent)</h2>
             <p className="text-sm text-muted-foreground">
-              Requires admin consent for Microsoft Graph Application permissions <code>Mail.Read</code> and <code>Mail.Send</code>,
+              Requires admin consent for Microsoft Graph Application permissions <code>Mail.ReadWrite</code> and <code>Mail.Send</code>,
               plus a Tenant ID. Works in the background with no sign-in.
             </p>
             <form className="space-y-2" onSubmit={(event) => addMailbox(event, "application")}>

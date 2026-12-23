@@ -15,8 +15,9 @@ export function TicketRouteLink({ ticketId, ...props }: Omit<React.ComponentProp
   return <Link href={ticketHref(query, ticketId)} scroll={false} {...props} />;
 }
 
-export function TicketReaderLayout({ subject, toolbar, properties, details, dock, children }: {
+export function TicketReaderLayout({ subject, reference, toolbar, properties, details, dock, children }: {
   subject: string;
+  reference?: React.ReactNode;
   toolbar: ReactNode;
   properties: ReactNode;
   details: ReactNode;
@@ -37,7 +38,10 @@ export function TicketReaderLayout({ subject, toolbar, properties, details, dock
             onClick={() => setShowDetails(!showDetails)}>{showDetails ? "Hide details" : "Details"}</Button>
         </div>
         <div className="flex min-w-0 flex-col gap-3 px-4 py-4 md:px-8">
-          <h1 className="max-h-[16dvh] overflow-y-auto text-[28px] leading-[1.12] font-extrabold tracking-tight wrap-anywhere md:text-[30px]">{subject}</h1>
+          <div className="flex min-w-0 flex-col items-start gap-x-2 gap-y-1.5 md:flex-row md:flex-wrap md:items-baseline">
+            <h1 className="max-h-[16dvh] overflow-y-auto text-[28px] leading-[1.12] font-extrabold tracking-tight wrap-anywhere md:text-[30px]">{subject}</h1>
+            {reference}
+          </div>
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             {properties}
             <div className="ml-auto md:hidden">
@@ -52,11 +56,11 @@ export function TicketReaderLayout({ subject, toolbar, properties, details, dock
           </div>
         </div>
       </header>
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-5 md:px-8 md:py-6">
+      <div className="min-h-16 flex-1 overflow-y-auto overscroll-contain px-4 py-3 md:px-8 md:py-6">
         {showDetails && <aside id="reader-details" aria-label="Ticket details" className="mb-5 hidden md:block">{details}</aside>}
         {children}
       </div>
-      <div className="flex max-h-[50dvh] shrink-0 flex-col overflow-y-auto overscroll-contain">{dock}</div>
+      <div className="flex max-h-[60dvh] min-h-0 flex-col md:max-h-[50dvh]">{dock}</div>
     </div>
   );
 }

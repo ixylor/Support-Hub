@@ -1,3 +1,4 @@
+import { isEmailAddress, type MailAddress, type MessageRecipients } from "@/lib/mail/recipients";
 import { decodeHtmlEntities, htmlToText, normalizeMailText } from "@/lib/mail/html-to-text";
 import { MailboxAccessError, MailboxRequestError } from "@/lib/mailbox/errors";
 import type { AttachmentDownloadOptions, AttachmentRef, DelegatedMailProvider, InlineAttachmentRef, OAuthTokens, ProviderMessage } from "../provider";
@@ -129,9 +130,34 @@ function headerValue(headers: Array<{ name: string; value: string }>, name: stri
   return headers.find((header) => header.name.toLowerCase() === name.toLowerCase())?.value ?? "";
 }
 
-function extractEmailAddress(fromHeader: string): string {
-  const match = fromHeader.match(/<([^>]+)>/);
-  return match ? match[1] : fromHeader.trim();
+function readAddresses(value: string): MailAddress[] {
+  // Split only at address separators outside quoted display names and comments.
+  const entries = value.match(/(?:\"(?:\\.|[^\"\\])*\"|\([^)]*\)|<[^>]*>|[^\",;(<])+|[^,;]/g) ?? [];
+  return entries.flatMap((entry) => {
+    const angle = entry.match(/^(.*?)<([^<>]+)>/);
+    const address = (angle?.[2] ?? entry.replace(/\([^)]*\)/g, "").split(":").at(-1) ?? "").trim();
+    if (!isEmailAddress(address)) return [];
+    const name = angle?.[1].split(/:(?=(?:[^\"]*\"[^\"]*\")*[^\"]*$)/).at(-1)?.trim()
+      .replace(/^\"|\"$/g, "").replace(/\\([\"\\])/g, "$1");
+    return [{ address, ...(name && { name }) }];
+  });
+}
+
+function messageRecipients(headers: Array<{ name: string; value: string }>): MessageRecipients {
+  const list = (name: string) => headers.filter((header) => header.name.toLowerCase() === name)
+    .flatMap((header) => readAddresses(header.value));
+  return { from: list("from")[0] ?? null, replyTo: list("reply-to"), to: list("to"), cc: list("cc") };
+}
+
+async function getRecipients(token: string, id: string, _mailbox: string, signal = AbortSignal.timeout(15_000)) {
+  const query = new URLSearchParams({ format: "metadata" });
+  for (const name of ["From", "Reply-To", "To", "Cc"]) query.append("metadataHeaders", name);
+  const response = await fetch(GMAIL_BASE + "/messages/" + encodeURIComponent(id) + "?" + query, {
+    headers: { Authorization: "Bearer " + token }, signal,
+  });
+  if (!response.ok) throw await gmailPollError(response, "read recipients");
+  const data = await response.json() as { payload?: GmailPart };
+  return messageRecipients(data.payload?.headers ?? []);
 }
 
 async function gmailPollError(response: Response, operation: string): Promise<Error> {
@@ -188,10 +214,12 @@ async function fetchFullMessage(accessToken: string, id: string, signal?: AbortS
   const bodyText = text !== null ? normalizeMailText(text)
     : bodyHtml ? htmlToText(bodyHtml) : decodeHtmlEntities(data.snippet ?? "");
 
+  const recipients = messageRecipients(data.payload.headers);
   return {
     providerMessageId: data.id,
     providerThreadId: data.threadId,
-    senderEmail: extractEmailAddress(headerValue(data.payload.headers, "From")),
+    senderEmail: recipients.from?.address ?? "",
+    recipients,
     subject: headerValue(data.payload.headers, "Subject"),
     bodyText,
     bodyHtml,
@@ -303,6 +331,7 @@ async function listInlineAttachments(accessToken: string, providerMessageId: str
 }
 
 export const googleWorkspaceProvider = {
+  getRecipients,
   getAuthorizationUrl,
   exchangeCodeForTokens,
   refreshAccessToken,

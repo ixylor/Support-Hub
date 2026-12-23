@@ -88,6 +88,8 @@ const GENUINE = {
 
 let ticketId: string;
 let reviewerId: string;
+const customer = { address: "customer@example.test" };
+const support = { address: "support@example.test" };
 
 async function seedDeployment() {
   // The agent runner needs a resolvable deployment name; the fake chat client
@@ -129,7 +131,8 @@ async function seedAnsweredQuestionRound(round: number) {
   await db.insert(ticketMessages).values({
     ticketId,
     direction: "outbound",
-    senderEmail: "support@example.test",
+    senderEmail: support.address,
+    recipients: { from: support, to: [customer], cc: [], replyTo: [] },
     body: `Question ${round}`,
     providerMessageId: `out-${round}-${ticketId}`,
     approvalId: approval.id,
@@ -144,7 +147,9 @@ describe("workflow graph", () => {
       .set({ isEnabled: true, requireApproval: true, autoSendMinConfidence: "0.8" });
     await seedDeployment();
     ticketId = await createTestTicket({ subject: "Login is not working" });
-    await addInboundMessage(ticketId, "I cannot sign in.", "<in-1@mail.example.test>");
+    const inboundId = await addInboundMessage(ticketId, "I cannot sign in.", "<in-1@mail.example.test>");
+    await db.update(ticketMessages).set({ recipients: { from: customer, to: [support], cc: [], replyTo: [] } })
+      .where(eq(ticketMessages.id, inboundId));
     reviewerId = await createTestUser();
     vi.clearAllMocks();
   });
