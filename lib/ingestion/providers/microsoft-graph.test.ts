@@ -118,6 +118,25 @@ describe("Microsoft Graph application mailbox", () => {
     expect(fetchMock.mock.calls[0][0]).toBe(`${mailboxUrl}/messages/message%2Fid/attachments/file%2Fid`);
   });
 
+  it("selects file attachment content IDs and downloads inline bytes with the stored message ID", async () => {
+    const base = `${mailboxUrl}/messages/sent%2Fid/attachments`;
+    const next = `${base}?$skip=1`;
+    fetchMock.mockResolvedValueOnce(Response.json({
+      value: [{ id: "other", name: "image.png", contentType: "image/png" }], "@odata.nextLink": next,
+    })).mockResolvedValueOnce(Response.json({ value: [
+      { id: "file/id", name: "image.png", contentType: "image/png", contentId: "<Picture@Example.Test>", size: 32 },
+    ] })).mockResolvedValueOnce(new Response("raw bytes"));
+    const pictures = await microsoftGraphProvider.listInlineAttachments("test-token", "sent/id", mailbox);
+    expect(pictures).toEqual([{ id: "file/id", filename: "image.png", contentType: "image/png",
+      contentId: "<Picture@Example.Test>", sizeBytes: 32 }]);
+    expect(fetchMock.mock.calls[0][0]).toBe(`${base}?$select=id,name,contentType,size,microsoft.graph.fileAttachment/contentId`);
+    expect(fetchMock.mock.calls[1][0]).toBe(next);
+    const bytes = await microsoftGraphProvider.downloadAttachment("test-token", "sent/id", pictures[0], mailbox, { maxBytes: 32 });
+    expect(bytes.toString()).toBe("raw bytes");
+    expect(fetchMock.mock.calls[2][0]).toBe(`${base}/file%2Fid/$value`);
+    expect(new Headers(fetchMock.mock.calls[2][1]?.headers).get("prefer")).toBe('IdType="ImmutableId"');
+  });
+
   it("rejects pagination URLs outside the mailbox inbox", async () => {
     fetchMock.mockResolvedValueOnce(Response.json({ value: [], "@odata.nextLink": "https://other.example.com/" }));
     await expect(microsoftGraphProvider.getNewMessages("test-token", startCursor, mailbox)).rejects.toThrow("pagination URL");

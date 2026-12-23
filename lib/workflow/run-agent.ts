@@ -13,13 +13,17 @@ export interface RunAgentInput {
   ticketId: string;
   graphThreadId: string;
   chat: ChatClient;
+  systemPrompt?: string;
+  signal?: AbortSignal;
 }
 
 export async function runAgent<T>(input: RunAgentInput): Promise<T> {
+  input.signal?.throwIfAborted();
   // Throws AgentDisabledError when the agent is off. Failing closed is
   // deliberate: routing around a missing triage step would produce
   // confidently wrong behavior downstream.
   const agent = await getAgentConfig(input.key);
+  input.signal?.throwIfAborted();
 
   if (!agent.deploymentName) {
     throw new AiNotConfiguredError(
@@ -27,14 +31,17 @@ export async function runAgent<T>(input: RunAgentInput): Promise<T> {
     );
   }
 
+  const systemPrompt = input.systemPrompt ?? agent.prompt;
   const result = await input.chat<T>({
     deploymentName: agent.deploymentName,
-    systemPrompt: agent.prompt,
+    systemPrompt,
     userPrompt: input.userPrompt,
     temperature: agent.temperature,
     schemaName: input.schemaName,
     schema: input.schema,
+    ...(input.signal && { signal: input.signal }),
   });
+  input.signal?.throwIfAborted();
 
   // Logged after the call rather than around it: a failed call throws a typed
   // error the handler acts on, and a log row for a request that produced
@@ -43,7 +50,7 @@ export async function runAgent<T>(input: RunAgentInput): Promise<T> {
     ticketId: input.ticketId,
     agentId: agent.id,
     graphThreadId: input.graphThreadId,
-    prompt: `${agent.prompt}\n\n---\n\n${input.userPrompt}`,
+    prompt: `${systemPrompt}\n\n---\n\n${input.userPrompt}`,
     response: result.rawResponse,
     model: result.modelName,
   });

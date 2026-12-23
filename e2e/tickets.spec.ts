@@ -247,8 +247,10 @@ test("an admin can see mailbox badges and narrow the list by mailbox", async ({ 
     await expect(page.getByTestId("ticket-row").filter({ visible: true }).filter({ hasText: "Personal mailbox ticket" }).getByTestId("ticket-mailbox")).toHaveText("personal@example.com");
     const mailbox = page.getByRole("combobox", { name: "Mailbox", exact: true });
     await waitForInteractive(mailbox);
-    await mailbox.selectOption({ label: "personal@example.com" });
-    await expect(page).toHaveURL(/mailbox=/);
+    await expect(async () => {
+      await mailbox.selectOption({ label: "personal@example.com" });
+      await expect(page).toHaveURL(/mailbox=/, { timeout: 1_000 });
+    }).toPass({ timeout: 10_000 });
     await expect(page.getByRole("link", { name: "Personal mailbox ticket" })).toBeVisible();
     await expect(page.getByRole("link", { name: "Support mailbox ticket" })).toHaveCount(0);
     await page.getByRole("link", { name: "Personal mailbox ticket" }).click();
@@ -337,23 +339,37 @@ test("an agent cannot assign: the ticket page shows no assign control", async ({
 });
 
 test("queued workflow state disables ticket actions", async ({ page }) => {
+  test.setTimeout(60_000);
   const { ticketIds: [ticketId], teardown } = await seedTickets([{ subject: "Queued ticket", withMessages: true }]);
   try {
     const [inbound] = await db.select({ id: ticketMessages.id }).from(ticketMessages)
       .where(and(eq(ticketMessages.ticketId, ticketId), eq(ticketMessages.direction, "inbound")));
-    await db.insert(workflowRuns).values({ ticketId, inboundMessageId: inbound.id, trigger: "manual" });
+    const queuedRun = { ticketId, inboundMessageId: inbound.id, trigger: "manual" } as const;
+    const [run] = await db.insert(workflowRuns).values(queuedRun).returning({ id: workflowRuns.id });
 
     await signIn(page, adminEmail);
     await page.goto(`/dashboard/tickets/${ticketId}`);
-    await expect(page.getByRole("status").filter({ hasText: "Workflow queued" })).toBeVisible();
-    await expect(page.getByRole("textbox", { name: "Manual reply" })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Draft with agent" })).toBeDisabled();
-    await expect(page.getByRole("button", { name: "Send", exact: true })).toBeDisabled();
-    await expect(page.getByText("The workflow is drafting a reply right now; wait for the review or reject it first.").first()).toBeVisible();
+    const reader = page.getByRole("region", { name: "Email", exact: true });
+    const processing = reader.getByRole("group", { name: "Background processing" });
+    const reply = reader.getByRole("textbox", { name: "Manual reply" });
+    await expect(processing.getByRole("heading", { name: "Working on this email" })).toBeVisible();
+    await expect(reader.getByTestId("ticket-status")).toHaveText("Processing");
+    await expect(reply).toBeHidden();
     const actions = page.getByRole("button", { name: "Ticket actions" });
     await waitForInteractive(actions);
     await actions.click();
     await expect(page.getByRole("menuitem", { name: /run workflow/i })).toHaveCount(0);
+
+    await db.delete(workflowRuns).where(eq(workflowRuns.id, run.id));
+    await page.reload();
+    await waitForInteractive(reader.getByRole("toolbar", { name: "Reply formatting" }).getByRole("button", { name: "Bold" }));
+    await reply.fill("Keep this reply.");
+    await db.insert(workflowRuns).values(queuedRun);
+    await expect(processing).toBeVisible({ timeout: 25_000 });
+    await expect(reply).toBeVisible();
+    await expect(reply).toHaveText("Keep this reply.");
+    await expect(reader.getByRole("button", { name: "Draft with agent" })).toBeDisabled();
+    await expect(reader.getByRole("button", { name: "Send", exact: true })).toBeDisabled();
   } finally {
     await teardown();
   }
@@ -374,8 +390,6 @@ test("responsive ticket screens and dashboard pages", async ({ page, baseURL }) 
     articleId = article.id;
     await db.update(tickets).set({ status: "pending_review", priority: "high", category: "technical" }).where(eq(tickets.id, reviewId));
     await db.update(tickets).set({ priority: "medium", category: "general" }).where(eq(tickets.id, openId));
-    await db.update(mailboxConnections).set({ status: "active", sendMode: "draft" }).where(eq(mailboxConnections.id,
-      db.select({ id: tickets.mailboxConnectionId }).from(tickets).where(eq(tickets.id, reviewId))));
     const now = Date.now();
     await db.update(ticketMessages).set({ sentAt: new Date(now - 2 * 60_000),
       body: "I can hear the intro, but there is no sound once the avatar starts speaking." })
@@ -406,6 +420,8 @@ test("responsive ticket screens and dashboard pages", async ({ page, baseURL }) 
           await expect(row.getByTestId("ticket-status")).toBeVisible();
           await expect(row.getByTestId("ticket-mailbox")).toBeVisible();
         }
+        await db.update(mailboxConnections).set({ status: "active", sendMode: "draft" }).where(eq(mailboxConnections.id,
+          db.select({ id: tickets.mailboxConnectionId }).from(tickets).where(eq(tickets.id, reviewId))));
         await capturePage(page, "/dashboard/tickets/" + reviewId, "ticket-review", viewport, theme, "Can't hear the avatar in my role play");
         await expect(page.getByTestId("approval-panel")).toBeVisible();
         if (phone) {
@@ -483,6 +499,167 @@ test("the bold shortcut formats the reply without toggling the sidebar", async (
     await expect(reply.locator("strong")).toHaveText("Important");
     await expect(page.getByRole("button", { name: "Bold", exact: true })).toHaveAttribute("aria-pressed", "true");
     await expect(page.locator('[data-slot="sidebar"][data-state]').first()).toHaveAttribute("data-state", "expanded");
+  } finally {
+    await teardown();
+  }
+});
+
+for (const phone of [false, true]) {
+  test(`improve writing keeps formatting and undo on ${phone ? "phone" : "desktop"} without sending`, async ({ page }) => {
+    const { ticketIds: [ticketId], teardown } = await seedTickets([{ subject: "Improve a formatted reply", withMessages: true }]);
+    try {
+      await page.setViewportSize(phone ? { width: 390, height: 844 } : { width: 1440, height: 900 });
+      await signIn(page, adminEmail);
+      const actions: string[] = [];
+      await page.route(`**/api/tickets/${ticketId}/reply`, async (route) => {
+        const { action, document } = route.request().postDataJSON();
+        actions.push(action);
+        if (action !== "improve") {
+          await route.abort();
+          return;
+        }
+        const run = document.content[0].content[0];
+        expect(run).toMatchObject({ text: "Plese open settings.", marks: [{ type: "bold" }] });
+        run.text = "Please open settings.";
+        await route.fulfill({ json: { document, changed: true } });
+      });
+      await page.goto(`/dashboard/tickets/${ticketId}`);
+      const reply = page.getByRole("textbox", { name: "Manual reply" });
+      const improve = page.getByRole("button", { name: "Improve writing" });
+      await expect(improve).toBeInViewport();
+      await expect(improve).toBeDisabled();
+      await reply.click();
+      await page.keyboard.press("Control+b");
+      await page.keyboard.type("Plese open settings.");
+      await expect(reply.locator("strong")).toHaveText("Plese open settings.");
+      await improve.click();
+      await expect(page.getByText("Writing improved.")).toBeVisible();
+      await expect(reply.locator("strong")).toHaveText("Please open settings.");
+      await page.getByRole("button", { name: "Show changes" }).click();
+      await expect(page.locator("del")).toContainText("Plese");
+      await expect(page.locator("ins")).toContainText("Please");
+      await reply.click();
+      await page.keyboard.press("Control+z");
+      await expect(reply.locator("strong")).toHaveText("Plese open settings.");
+      await expect(page.getByText("Writing improved.")).toHaveCount(0);
+      expect(actions).toEqual(["improve"]);
+    } finally {
+      await teardown();
+    }
+  });
+}
+
+for (const phone of [false, true]) {
+  test(`approval updates the ${phone ? "phone" : "desktop"} ticket without a manual refresh`, async ({ page }) => {
+    test.setTimeout(60_000);
+    const subject = phone ? "Phone approval update" : "Desktop approval update";
+    const { ticketIds: [ticketId], teardown } = await seedTickets([{ subject, withMessages: true }]);
+    try {
+      await page.setViewportSize(phone ? { width: 390, height: 844 } : { width: 1440, height: 900 });
+      const adminId = await userIdFor(adminEmail);
+      const [ticket] = await db.update(tickets).set({ status: "pending_review" })
+        .where(eq(tickets.id, ticketId)).returning();
+      await db.update(mailboxConnections).set({ status: "active", sendMode: "draft" })
+        .where(eq(mailboxConnections.id, ticket.mailboxConnectionId));
+      const [inbound] = await db.select({ id: ticketMessages.id }).from(ticketMessages)
+        .where(and(eq(ticketMessages.ticketId, ticketId), eq(ticketMessages.direction, "inbound")));
+      const [run] = await db.insert(workflowRuns).values({
+        ticketId, inboundMessageId: inbound.id, status: "waiting_review",
+        trigger: "manual", startedAt: new Date(),
+      }).returning({ id: workflowRuns.id });
+      const [approval] = await db.insert(ticketApprovals).values({
+        ticketId, graphThreadId: `ticket:${ticketId}:inbound:${inbound.id}`,
+        kind: "send_email", confidence: "0.95", proposal: { body: "Your password can be reset." },
+      }).returning({ id: ticketApprovals.id });
+
+      // Control when the worker starts and finishes so both UI states can be observed.
+      await page.route(`**/api/tickets/${ticketId}/approvals/${approval.id}`, async (route) => {
+        expect(route.request().postDataJSON()).toEqual({ decision: "approve" });
+        await db.transaction(async (tx) => {
+          await tx.update(ticketApprovals).set({
+            status: "decided", decision: "approve", decidedAt: new Date(), decidedByUserId: adminId,
+          }).where(eq(ticketApprovals.id, approval.id));
+          await tx.update(workflowRuns).set({ status: "running", jobId: approval.id }).where(eq(workflowRuns.id, run.id));
+        });
+        await route.fulfill({ json: { ok: true } });
+      });
+
+      await signIn(page, adminEmail);
+      await page.goto(`/dashboard/tickets/${ticketId}`);
+      const sheet = page.getByRole("dialog", { name: "Your reply" });
+      if (phone) {
+        const open = page.getByRole("button", { name: "Read the reply" });
+        await waitForInteractive(open);
+        await open.click();
+        await expect(sheet).toBeVisible();
+      }
+      const approve = (phone ? sheet : page).getByRole("button", { name: "Approve and save draft" });
+      await waitForInteractive(approve);
+      // The background worker cannot reach this fake mailbox and may already have marked it as failing.
+      await expect(async () => {
+        await db.update(mailboxConnections).set({ status: "active" })
+          .where(eq(mailboxConnections.id, ticket.mailboxConnectionId));
+        if (await approve.isDisabled()) {
+          await page.reload();
+          if (phone) await page.getByRole("button", { name: "Read the reply" }).click();
+        }
+        await approve.click({ timeout: 2_000 });
+      }).toPass();
+      if (phone) await expect(sheet).toBeHidden();
+      await expect(page.getByRole("heading", { name: "Working on this email" })).toBeVisible();
+      await expect(page.getByTestId("approval-panel")).toHaveCount(0, { timeout: 20_000 });
+
+      await db.transaction(async (tx) => {
+        await tx.insert(ticketMessages).values({
+          ticketId, direction: "outbound", delivery: "drafted", approvalId: approval.id,
+          senderEmail: "support@example.com", body: "Your password can be reset.",
+          providerMessageId: crypto.randomUUID(),
+        });
+        await tx.update(ticketApprovals).set({ status: "superseded" }).where(eq(ticketApprovals.id, approval.id));
+        await tx.update(workflowRuns).set({ status: "completed", finishedAt: new Date() }).where(eq(workflowRuns.id, run.id));
+      });
+
+      await expect(page.getByRole("heading", { name: "Working on this email" })).toBeHidden({ timeout: 20_000 });
+      await expect(page.getByText("Draft saved in Outlook.", { exact: true })).toBeVisible();
+      await expect(page.getByRole("link", { name: "Open in Outlook" })).toBeVisible();
+    } finally {
+      await teardown();
+    }
+  });
+}
+
+test("a ticket updates after a direct database change", async ({ page }) => {
+  test.setTimeout(60_000);
+  const { ticketIds: [ticketId], teardown } = await seedTickets([{ subject: "Original ticket subject" }]);
+  try {
+    await signIn(page, adminEmail);
+    await page.goto(`/dashboard/tickets/${ticketId}`);
+    await expect(page.getByRole("heading", { name: "Original ticket subject" })).toBeVisible();
+    await db.update(tickets).set({ subject: "Changed ticket subject" }).where(eq(tickets.id, ticketId));
+    await expect(page.getByRole("heading", { name: "Changed ticket subject" })).toBeVisible({ timeout: 25_000 });
+  } finally {
+    await teardown();
+  }
+});
+
+test("new activity preserves an unsent reply", async ({ page }) => {
+  test.setTimeout(60_000);
+  const { ticketIds: [ticketId], teardown } = await seedTickets([{ subject: "Ticket with an unsent reply", withMessages: true }]);
+  try {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await signIn(page, adminEmail);
+    await page.goto(`/dashboard/tickets/${ticketId}`);
+    const reply = page.getByRole("textbox", { name: "Manual reply" });
+    await waitForInteractive(page.getByRole("toolbar", { name: "Reply formatting" }).getByRole("button", { name: "Bold" }));
+    await reply.fill("This reply is still being written.");
+    await db.update(tickets).set({ subject: "An update while writing" }).where(eq(tickets.id, ticketId));
+    const newActivity = page.getByRole("region", { name: "Email", exact: true }).getByRole("button", { name: "New activity" });
+    await expect(newActivity).toBeVisible({ timeout: 25_000 });
+    await expect(page.getByRole("heading", { name: "Ticket with an unsent reply" })).toBeVisible();
+    await expect(reply).toHaveText("This reply is still being written.");
+    await newActivity.click();
+    await expect(page.getByRole("heading", { name: "An update while writing" })).toBeVisible();
+    await expect(reply).toHaveText("This reply is still being written.");
   } finally {
     await teardown();
   }

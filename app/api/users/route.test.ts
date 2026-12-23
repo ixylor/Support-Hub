@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { eq } from "drizzle-orm";
+import { and, eq, inArray, ne } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { user } from "@/lib/auth/schema";
 
@@ -135,21 +135,20 @@ describe("/api/users", () => {
   });
 
   it("protects the last admin from demotion", async () => {
-    await db.delete(user).where(eq(user.id, secondAdminId));
-    await signInAs(adminId, "admin");
+    const demoted = await db.update(user).set({ role: "agent" })
+      .where(and(eq(user.role, "admin"), ne(user.id, adminId)))
+      .returning({ id: user.id });
+    try {
+      await signInAs(adminId, "admin");
+      const { PATCH } = await import("./route");
+      const response = await PATCH(request({ userId: adminId, role: "agent" }, "PATCH"));
 
-    const { PATCH } = await import("./route");
-    const response = await PATCH(request({ userId: adminId, role: "agent" }, "PATCH"));
-
-    expect(response.status).toBe(409);
-    expect(authApi.adminUpdateUser).not.toHaveBeenCalled();
-
-    await db.insert(user).values({
-      id: secondAdminId,
-      name: "Users Route Second Admin",
-      email: `users-route-admin-two-restored-${crypto.randomUUID()}@example.com`,
-      emailVerified: true,
-      role: "admin",
-    });
+      expect(response.status).toBe(409);
+      expect(authApi.adminUpdateUser).not.toHaveBeenCalled();
+    } finally {
+      if (demoted.length) {
+        await db.update(user).set({ role: "admin" }).where(inArray(user.id, demoted.map(({ id }) => id)));
+      }
+    }
   });
 });

@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import {
   attachments,
@@ -29,6 +29,8 @@ describe("tickets queries", () => {
   let otherAgent: TicketViewer;
 
   beforeAll(async () => {
+    // Other files leave tickets behind, and these tests count every ticket.
+    await db.execute(sql`TRUNCATE "tickets" CASCADE`);
     const seedUserId = await createTestUser("agent", "Seed");
     const [connection] = await db
       .insert(mailboxConnections)

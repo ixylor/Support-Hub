@@ -2,8 +2,10 @@ import { headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
 import { auth } from "@/lib/auth/server";
 import { getTicketWithMessages, listRelatedTickets, listTicketAssignments, type TicketViewer } from "@/lib/tickets/queries";
+import { getRenderedTicketActivity } from "@/lib/tickets/activity-query";
+import { processingFailure } from "@/lib/tickets/activity";
 import { CATEGORY_LABELS, STATUS_LABELS } from "@/lib/tickets/labels";
-import { TicketPriorityLabel, TicketStatusLabel } from "../ticket-labels";
+import { TicketPriorityLabel } from "../ticket-labels";
 import { Alert, AlertTitle } from "@/components/ui/alert";
 import { getPendingApproval } from "@/lib/workflow/approvals";
 import { getApprovalCitations, getRunTimeline } from "@/lib/workflow/timeline";
@@ -19,6 +21,8 @@ import { TicketActions } from "./ticket-actions";
 import { AssigneePicker, CategoryPicker, PriorityPicker, StatusPicker, TicketStatusAction } from "../ticket-pickers";
 import { LocalTime } from "../local-time";
 import { TicketDetailsSection, TicketReaderLayout, TicketRouteLink } from "./ticket-reader-layout";
+import { RenderedTicketVersion } from "../live-ticket-refresh";
+import { TicketReaderStatus, TicketWorkPanel } from "../processing";
 
 import { allowedTicketStatuses } from "@/lib/tickets/status-transitions";
 
@@ -43,6 +47,7 @@ export default async function TicketThreadPage({ params }: { params: Promise<{ t
   const isAdmin = viewer.role === "admin";
   const { ticketId } = await params;
   if (!UUID_PATTERN.test(ticketId)) notFound();
+  const renderedActivity = await getRenderedTicketActivity(viewer.id, viewer.role);
   const ticket = await getTicketWithMessages(ticketId, viewer);
   if (!ticket) notFound();
 
@@ -69,6 +74,24 @@ export default async function TicketThreadPage({ params }: { params: Promise<{ t
   const transitions = allowedTicketStatuses(ticket.status);
   const triaged = ticket.status === "triaged_out";
   const closed = triaged || ticket.status === "resolved";
+  const record = run.record;
+  const legacyDecision = !record && timeline.findLast((entry) =>
+    entry.kind === "approval" && ["approved", "rejected", "overridden", "taken_over"].includes(entry.status));
+  const workId = record ? record.jobId ?? record.id : legacyDecision ? legacyDecision.id : undefined;
+  const decisionAt = timeline.find((entry) => entry.id === workId)?.at;
+  const workStarted = decisionAt ?? record?.startedAt ?? record?.createdAt;
+  const processedReply = workStarted && ticket.messages.findLast((message) =>
+    message.direction === "outbound" &&
+    (decisionAt ? message.approvalId === workId : !!message.approvalId && message.sentAt >= workStarted));
+  const result = run.status === "failed" ? undefined
+    : processedReply && processedReply.delivery === "drafted" ? "Draft saved in Outlook."
+      : processedReply && processedReply.delivery === "sent" ? "Reply sent."
+        : pendingApproval?.kind === "send_email" ? "A reply is ready to check."
+          : pendingApproval?.kind === "escalate" || ticket.status === "escalated" ? "This one needs a person."
+            : undefined;
+  const activeWork = renderedActivity.processing.find(({ id }) => id === ticketId);
+  const outcome = !running && !activeWork && workId ? { workId, message: result } : undefined;
+  const failure = record?.status === "failed" ? processingFailure(record.error) : undefined;
 
 
   const priority = isAdmin ? <PriorityPicker ticketId={ticket.id} currentPriority={ticket.priority} />
@@ -118,21 +141,24 @@ export default async function TicketThreadPage({ params }: { params: Promise<{ t
     </div>
   );
 
-  const dock = pendingApproval ? (
-    <ApprovalPanel key={pendingApproval.id} ticketId={ticket.id} approvalId={pendingApproval.id}
-      kind={pendingApproval.kind} confidence={pendingApproval.confidence} proposal={approvalProposal(pendingApproval.proposal)}
-      citations={citations} saveAsDraft={saveAsDraft} mailbox={ticket.mailbox} requester={ticket.requesterEmail}
-      mailUnavailable={mailUnavailable} blockedReason={running ? run.replyReason : undefined} />
-  ) : (
+  const dock = (
     <div className="min-w-0">
-      {(running || drafted || waiting) && <div className="flex flex-wrap items-center justify-between gap-2 border-t bg-muted px-4 py-2 text-sm text-muted-foreground md:px-6">
-        {running ? <p role="status">Workflow {run.status === "queued" ? "queued" : "in progress"}. This page updates automatically.</p>
-          : drafted ? <><p>Draft is in Outlook. Send it there.</p>
+      <TicketWorkPanel ticketId={ticket.id} outcome={outcome} failure={failure}
+        canRetry={isAdmin && run.retry && settings?.isEnabled === true} />
+      {pendingApproval && (
+        <ApprovalPanel key={pendingApproval.id} ticketId={ticket.id} approvalId={pendingApproval.id}
+          kind={pendingApproval.kind} confidence={pendingApproval.confidence} proposal={approvalProposal(pendingApproval.proposal)}
+          citations={citations} saveAsDraft={saveAsDraft} mailbox={ticket.mailbox} requester={ticket.requesterEmail}
+          mailUnavailable={mailUnavailable} blockedReason={running ? run.replyReason : undefined} />
+      )}
+      {!pendingApproval && !running && (drafted || waiting) && <div className="flex flex-wrap items-center justify-between gap-2 border-t bg-muted px-4 py-2 text-sm text-muted-foreground md:px-6">
+        {drafted ? <><p>Draft is in Outlook. Send it there.</p>
             <a className="inline-flex min-h-11 items-center text-primary underline" href="https://outlook.office.com/mail/drafts/" target="_blank" rel="noreferrer">Open in Outlook</a></>
           : <p>Waiting for the customer</p>}
       </div>}
       <ManualReply ticketId={ticket.id} saveAsDraft={saveAsDraft} requester={ticket.messages.find(({ direction }) => direction === "inbound")?.senderName || ticket.requesterEmail}
         mailbox={ticket.mailbox} mailUnavailable={mailUnavailable} hasMessages={ticket.messages.length > 0}
+        hideWhenEmpty={running || !!pendingApproval}
         replyBlocked={run.replyReason} draftingBlocked={run.draftReason} />
     </div>
   );
@@ -148,12 +174,13 @@ export default async function TicketThreadPage({ params }: { params: Promise<{ t
           runReason={run.runReason ?? (settings?.isEnabled === false ? "The workflow is disabled." : undefined)} />
       </>}
       properties={<>
-        <TicketStatusLabel status={ticket.status} reader />
+        <TicketReaderStatus ticketId={ticket.id} status={ticket.status} />
         <div role="group" aria-label="Ticket properties" className="hidden min-w-0 flex-wrap items-center gap-2 text-sm md:flex [&_button]:w-auto [&_button]:max-w-48 [&_select]:w-auto">
           {priority}{category}{assignee}
         </div>
       </>}
     >
+      <RenderedTicketVersion id={ticketId} version={renderedActivity.version} />
       {triaged && <Alert className="mb-5 flex flex-wrap items-center justify-between gap-2 bg-muted">
         <AlertTitle>No reply needed</AlertTitle>
         {isAdmin && transitions.includes("new") && <TicketStatusAction ticketId={ticket.id} next="new" reason={run.replyReason}>Treat as a ticket</TicketStatusAction>}

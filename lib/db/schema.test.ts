@@ -211,7 +211,8 @@ describe("agents schema", () => {
   });
 
   it("refuses a second active prompt version for the same agent", async () => {
-    const [agent] = await db.select({ id: agents.id }).from(agents).limit(1);
+    const [agent] = await db.select({ id: agentPromptVersions.agentId }).from(agentPromptVersions)
+      .where(eq(agentPromptVersions.isActive, true)).limit(1);
 
     // drizzle-postgres-js wraps the driver error in a "Failed query: ..."
     // message and puts the actual Postgres reason on `.cause` — assert on

@@ -14,6 +14,7 @@ export const REPLY_BUSY = "The workflow is drafting a reply right now; wait for 
 export const DRAFT_BUSY = "A draft is already being generated.";
 
 type Reader = Pick<typeof db, "select">;
+type Run = typeof workflowRuns.$inferSelect;
 
 export function workflowThreadId(ticketId: string, inboundMessageId: string) {
   return `ticket:${ticketId}:inbound:${inboundMessageId}`;
@@ -27,13 +28,13 @@ export async function getLatestInbound(ticketId: string, reader: Reader = db) {
   return inbound;
 }
 
-export async function getRunForInbound(ticketId: string, inboundId: string, reader: Reader) {
+export async function getRunForInbound(ticketId: string, inboundId: string, reader: Reader): Promise<Run | undefined> {
   const [run] = await reader.select().from(workflowRuns)
     .where(and(eq(workflowRuns.ticketId, ticketId), eq(workflowRuns.inboundMessageId, inboundId)));
   return run;
 }
 
-export async function getActiveRun(ticketId: string, reader: Reader = db) {
+export async function getActiveRun(ticketId: string, reader: Reader = db): Promise<Run | undefined> {
   const [run] = await reader.select().from(workflowRuns)
     .where(and(eq(workflowRuns.ticketId, ticketId), inArray(workflowRuns.status, ["queued", "running", "waiting_review"])));
   return run;
@@ -84,6 +85,7 @@ export async function getTicketRunAvailability(ticketId: string) {
 
   return {
     status: active?.status ?? latest?.status,
+    record: active ?? latest,
     retry,
     runReason,
     replyReason,

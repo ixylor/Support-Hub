@@ -51,6 +51,7 @@ export type TicketMessageWithAttachments = {
   direction: (typeof ticketMessages.direction.enumValues)[number];
   delivery: (typeof ticketMessages.$inferSelect)["delivery"];
   sentVia: (typeof ticketMessages.$inferSelect)["sentVia"];
+  approvalId?: string | null;
   senderEmail: string;
   senderName: string | null;
   isWebSubmission: boolean;
@@ -88,7 +89,7 @@ export type TicketAssignmentEntry = {
 
 // Which tickets a viewer may see at all. Admins get no filter; everyone
 // else is pinned to their own assignments.
-function visibilityFilter(viewer: TicketViewer): SQL | undefined {
+export function visibilityFilter(viewer: TicketViewer): SQL | undefined {
   return viewer.role === "admin" ? undefined : eq(tickets.assignedToUserId, viewer.id);
 }
 
@@ -301,6 +302,7 @@ export async function getTicketWithMessages(
       direction: message.direction,
       delivery: message.delivery,
       sentVia: message.sentVia,
+      approvalId: message.approvalId,
       senderEmail: message.senderEmail,
       senderName: message.senderName,
       isWebSubmission: ticket.source === "web" && message.direction === "inbound" && message.providerMessageId.startsWith("web-"),

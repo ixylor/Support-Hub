@@ -8,6 +8,7 @@ import { useIsMobile } from "@/hooks/use-mobile";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { ticketHref } from "@/lib/tickets/inbox";
+import { NewTicketActivity } from "../live-ticket-refresh";
 
 export function TicketRouteLink({ ticketId, ...props }: Omit<React.ComponentProps<typeof Link>, "href"> & { ticketId?: string }) {
   const query = new URLSearchParams(useSearchParams());
@@ -31,6 +32,7 @@ export function TicketReaderLayout({ subject, toolbar, properties, details, dock
         <div className="flex min-w-0 flex-wrap items-center gap-1.5 px-4 pt-2 pb-2 max-md:border-b md:gap-2 md:px-8 md:pt-4 md:pb-0">
           <TicketRouteLink aria-label="Back to inbox" className={`${buttonVariants({ variant: "ghost", size: "icon-lg" })} mr-auto min-[1080px]:hidden`}><ChevronLeft /></TicketRouteLink>
           {toolbar}
+          <NewTicketActivity />
           <Button size="sm" variant="ghost" className="ml-auto hidden md:inline-flex" aria-expanded={showDetails} aria-controls={showDetails ? "reader-details" : undefined}
             onClick={() => setShowDetails(!showDetails)}>{showDetails ? "Hide details" : "Details"}</Button>
         </div>

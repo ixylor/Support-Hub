@@ -1,6 +1,6 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { Editor } from "@tiptap/react";
-import { expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { replyApprovalDecision } from "@/app/dashboard/tickets/[ticketId]/reply-approval-decision";
 import { replyDocumentFromText, replyDocumentToText, validateReplyDocument } from "@/lib/mail/reply-document";
 import ReplyEditorInput from "./reply-editor-input";
@@ -10,14 +10,28 @@ const labels = [
   "Outdent", "Quote", "Link", "Clear formatting", "Undo", "Redo",
 ];
 
+const rangeMethods = {
+  getClientRects: () => [],
+  getBoundingClientRect: () => new DOMRect(),
+};
+beforeAll(() => {
+  for (const [name, value] of Object.entries(rangeMethods)) {
+    Object.defineProperty(Range.prototype, name, { configurable: true, value });
+  }
+});
+afterAll(() => {
+  for (const name of Object.keys(rangeMethods)) Reflect.deleteProperty(Range.prototype, name);
+});
+afterEach(() => vi.unstubAllGlobals());
+
 async function renderEditor(readOnly = false, text = "Reply text") {
   const onChange = vi.fn();
-  render(<ReplyEditorInput label="Manual reply" placeholder="Reply to the customer"
+  const view = render(<ReplyEditorInput ticketId="ticket" label="Manual reply" placeholder="Reply to the customer"
     document={replyDocumentFromText(text)} readOnly={readOnly} onChange={onChange} />);
   const textbox = await screen.findByRole("textbox", { name: "Manual reply" });
   const toolbar = screen.getByRole("toolbar", { name: "Reply formatting" });
   const { editor } = textbox as HTMLElement & { editor: Editor };
-  return { textbox, toolbar, editor, onChange };
+  return { textbox, toolbar, editor, onChange, unmount: view.unmount };
 }
 
 it("still approves the original proposal after the editor normalizes its lists", async () => {
@@ -115,4 +129,105 @@ it("exposes a read-only field and disabled toolbar during a request", async () =
   expect(textbox).toHaveAttribute("aria-readonly", "true");
   expect(textbox).toHaveAttribute("contenteditable", "false");
   expect(within(toolbar).getAllByRole("button").every((button) => (button as HTMLButtonElement).disabled)).toBe(true);
+});
+
+function improvedReply() {
+  return {
+    type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Hello", marks: [{ type: "bold" }] }] }],
+  };
+}
+
+it("applies the improvement as one isolated undo step and shows a word comparison", async () => {
+  const fetchReply = vi.fn().mockResolvedValue(Response.json({ document: improvedReply(), changed: true }));
+  vi.stubGlobal("fetch", fetchReply);
+  const { editor, textbox } = await renderEditor(false, "");
+  act(() => { editor.commands.insertContent("<strong>Helo</strong>"); });
+  fireEvent.click(screen.getByRole("button", { name: "Improve writing" }));
+  await screen.findByText("Writing improved.");
+  expect(editor.getHTML()).toBe("<p><strong>Hello</strong></p>");
+  expect(JSON.parse(fetchReply.mock.calls[0][1].body)).toMatchObject({ action: "improve" });
+  fireEvent.click(screen.getByRole("button", { name: "Show changes" }));
+  expect(screen.getByText("Helo").closest("del")).toBeTruthy();
+  expect(screen.getByText("Hello", { selector: "ins" })).toBeInTheDocument();
+  fireEvent.keyDown(textbox, { key: "z", ctrlKey: true });
+  expect(editor.getHTML()).toBe("<p><strong>Helo</strong></p>");
+  expect(screen.queryByText("Writing improved.")).toBeNull();
+  fireEvent.keyDown(textbox, { key: "z", ctrlKey: true });
+  expect(editor.getHTML()).toBe("<p></p>");
+});
+
+it("cancels and ignores a late result, and aborts when the editor unmounts", async () => {
+  let resolve!: (response: Response) => void;
+  const fetchReply = vi.fn(() => new Promise<Response>((done) => { resolve = done; }));
+  vi.stubGlobal("fetch", fetchReply);
+  const { textbox, editor, onChange, unmount } = await renderEditor();
+  fireEvent.click(screen.getByRole("button", { name: "Improve writing" }));
+  const signal = (vi.mocked(fetch).mock.calls[0][1] as RequestInit).signal;
+  expect(screen.getByRole("button", { name: "Improving…" })).toBeDisabled();
+  expect(textbox).toHaveAttribute("contenteditable", "false");
+  expect(textbox.closest("[data-pause-ticket-refresh]")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(signal?.aborted).toBe(true);
+  expect(textbox).toHaveFocus();
+  expect(textbox).toHaveAttribute("contenteditable", "true");
+  await act(async () => { resolve(Response.json({ document: improvedReply(), changed: true })); });
+  expect(editor.getText()).toBe("Reply text");
+  expect(onChange).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Improve writing" }));
+  const nextSignal = vi.mocked(fetch).mock.calls[1][1]?.signal;
+  unmount();
+  expect(nextSignal?.aborted).toBe(true);
+});
+
+it.each([[true, "Reply text", /current reply action/], [false, "  ", /Type a reply to improve it/]] as const)(
+  "gives a reason for a disabled improvement",
+  async (readOnly, contents, reason) => {
+    await renderEditor(readOnly, contents);
+    const button = screen.getByRole("button", { name: "Improve writing" });
+    expect(button).toBeDisabled();
+    expect(button).toHaveAccessibleDescription(reason);
+  },
+);
+
+it("leaves the reply untouched on error and retries on request", async () => {
+  vi.stubGlobal("fetch", vi.fn()
+    .mockResolvedValueOnce(Response.json({ error: "The writing agent is turned off." }, { status: 409 }))
+    .mockResolvedValueOnce(Response.json({ document: replyDocumentFromText("Reply text"), changed: false })));
+  const { editor, onChange } = await renderEditor();
+  fireEvent.click(screen.getByRole("button", { name: "Improve writing" }));
+  await screen.findByText("The writing agent is turned off.");
+  expect(editor.getText()).toBe("Reply text");
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await screen.findByText("Nothing to fix.");
+  expect(onChange).not.toHaveBeenCalled();
+});
+
+it.each([
+  [true, 1, "Writing improved. 1 paragraph was left as it was."],
+  [true, 2, "Writing improved. 2 paragraphs were left as they were."],
+  [false, 1, "Could not improve this safely. Your text is unchanged."],
+])("shows the result when changed is %s and %s paragraphs were kept", async (changed, kept, message) => {
+  const text = changed ? "Improved reply" : "Reply text";
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({
+    document: replyDocumentFromText(text), changed, kept,
+  })));
+  const { editor } = await renderEditor();
+  fireEvent.click(screen.getByRole("button", { name: "Improve writing" }));
+  await screen.findByText(message);
+  expect(editor.getText()).toBe(text);
+});
+
+it("removes the improvement Undo after any new edit", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ document: improvedReply(), changed: true })));
+  const { editor, toolbar } = await renderEditor();
+  fireEvent.click(screen.getByRole("button", { name: "Improve writing" }));
+  await screen.findByText("Writing improved.");
+  act(() => {
+    editor.commands.setTextSelection("Hello".length + 1);
+    editor.commands.insertContent(" there");
+  });
+  await waitFor(() => expect(screen.queryByText("Writing improved.")).toBeNull());
+  fireEvent.click(within(toolbar).getByRole("button", { name: "Undo" }));
+  expect(editor.getText()).toBe("Hello");
 });

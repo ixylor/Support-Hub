@@ -1,6 +1,7 @@
 import { decodeHtmlEntities, htmlToText, normalizeMailText } from "@/lib/mail/html-to-text";
 import { MailboxAccessError, MailboxRequestError } from "@/lib/mailbox/errors";
-import type { AttachmentRef, DelegatedMailProvider, OAuthTokens, ProviderMessage } from "../provider";
+import type { AttachmentDownloadOptions, AttachmentRef, DelegatedMailProvider, InlineAttachmentRef, OAuthTokens, ProviderMessage } from "../provider";
+import { AttachmentTooLargeError, readAttachmentBytes } from "../attachment-bytes";
 
 const GMAIL_BASE = "https://gmail.googleapis.com/gmail/v1/users/me";
 const TOKEN_URL = "https://oauth2.googleapis.com/token";
@@ -85,8 +86,10 @@ async function refreshAccessToken(
 }
 
 interface GmailPart {
+  partId?: string;
   mimeType: string;
   filename?: string;
+  headers?: Array<{ name: string; value: string }>;
   body?: { data?: string; attachmentId?: string; size?: number };
   parts?: GmailPart[];
 }
@@ -244,29 +247,59 @@ async function getNewMessages(accessToken: string, cursor: string | null, _mailb
 async function downloadAttachment(
   accessToken: string,
   providerMessageId: string,
-  attachment: AttachmentRef
+  attachment: AttachmentRef,
+  _mailboxAddress?: string,
+  options?: AttachmentDownloadOptions,
 ): Promise<Buffer> {
+  const embeddedData = "embeddedData" in attachment ? attachment.embeddedData : undefined;
+  if (typeof embeddedData === "string") {
+    if (options && Buffer.byteLength(embeddedData, "base64url") > options.maxBytes) throw new AttachmentTooLargeError();
+    return Buffer.from(embeddedData, "base64url");
+  }
+  const timeout = options && AbortSignal.timeout(15_000);
+  const signal = options?.signal && timeout ? AbortSignal.any([options.signal, timeout]) : timeout;
   const response = await fetch(
     `${GMAIL_BASE}/messages/${encodeURIComponent(providerMessageId)}/attachments/${encodeURIComponent(attachment.id)}`,
-    { headers: { Authorization: `Bearer ${accessToken}` } }
+    { headers: { Authorization: `Bearer ${accessToken}` }, signal }
   );
-  if (!response.ok) {
-    throw new Error(`Gmail attachment download failed: ${response.status}`);
-  }
-  const data = (await response.json()) as { data: string };
+  if (!response.ok) throw await gmailPollError(response, "attachment download");
+  const data = (options
+    ? JSON.parse((await readAttachmentBytes(response, Math.ceil(options.maxBytes / 3) * 4 + 1024)).toString("utf8"))
+    : await response.json()) as { data: string };
+  if (options && Buffer.byteLength(data.data, "base64url") > options.maxBytes) throw new AttachmentTooLargeError();
   return Buffer.from(data.data, "base64url");
 }
 
-async function listAttachments(accessToken: string, providerMessageId: string): Promise<AttachmentRef[]> {
+async function attachmentParts(accessToken: string, providerMessageId: string): Promise<GmailPart[]> {
   const response = await fetch(
     `${GMAIL_BASE}/messages/${encodeURIComponent(providerMessageId)}?format=full`,
-    { headers: { Authorization: `Bearer ${accessToken}` } }
+    { headers: { Authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(15_000) }
   );
-  if (!response.ok) {
-    throw new Error(`Gmail message attachment lookup failed: ${response.status}`);
+  if (!response.ok) throw await gmailPollError(response, "message attachment lookup");
+  const message = (await response.json()) as { payload?: GmailPart };
+  return message.payload ? [message.payload] : [];
+}
+
+async function listAttachments(accessToken: string, providerMessageId: string): Promise<AttachmentRef[]> {
+  return collectAttachments(await attachmentParts(accessToken, providerMessageId));
+}
+
+async function listInlineAttachments(accessToken: string, providerMessageId: string): Promise<InlineAttachmentRef[]> {
+  const attachments: InlineAttachmentRef[] = [];
+  function collect(parts: GmailPart[]) {
+    for (const part of parts) {
+      const contentId = headerValue(part.headers ?? [], "Content-ID");
+      const body = part.body;
+      if (contentId && body && (body.attachmentId || body.data)) {
+        attachments.push({ id: body.attachmentId ?? `part:${part.partId ?? ""}`, filename: part.filename || "Picture",
+          contentType: part.mimeType, contentId, sizeBytes: body.size,
+          embeddedData: body.attachmentId ? undefined : body.data });
+      }
+      if (part.parts) collect(part.parts);
+    }
   }
-  const message = (await response.json()) as { payload?: { parts?: GmailPart[] } };
-  return collectAttachments(message.payload?.parts ?? []);
+  collect(await attachmentParts(accessToken, providerMessageId));
+  return attachments;
 }
 
 export const googleWorkspaceProvider = {
@@ -275,5 +308,6 @@ export const googleWorkspaceProvider = {
   refreshAccessToken,
   getNewMessages,
   listAttachments,
+  listInlineAttachments,
   downloadAttachment,
 } satisfies DelegatedMailProvider;

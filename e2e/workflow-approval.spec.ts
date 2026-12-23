@@ -133,6 +133,9 @@ test("renders HTML safely, keeps the draft across refresh intervals, and shows c
     await page.getByRole("button", { name: "Set a priority" }).click();
     const prioritySearch = page.getByPlaceholder("Search priority...");
     await prioritySearch.fill("Urgent");
+    // A refresh may start between clearing the reply and opening the picker.
+    await page.waitForLoadState("networkidle");
+    refreshes.length = 0;
     await page.clock.fastForward(16_000);
     await expect(prioritySearch).toHaveValue("Urgent");
     expect(refreshes).toEqual([]);

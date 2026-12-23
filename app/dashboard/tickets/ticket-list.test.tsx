@@ -1,12 +1,13 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { countFolders, groupInbox, type InboxRow } from "@/lib/tickets/inbox";
 import { TicketList } from "./ticket-list";
+import { TicketActivityProvider } from "./live-ticket-refresh";
 
-const navigation = vi.hoisted(() => ({ query: "", push: vi.fn() }));
+const navigation = vi.hoisted(() => ({ query: "", push: vi.fn(), refresh: vi.fn() }));
 vi.mock("next/navigation", () => ({
   usePathname: () => "/dashboard/tickets",
-  useRouter: () => ({ push: navigation.push, refresh: vi.fn() }),
+  useRouter: () => ({ push: navigation.push, refresh: navigation.refresh }),
   useSearchParams: () => new URLSearchParams(navigation.query),
 }));
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => false }));
@@ -39,6 +40,57 @@ function list(role: "admin" | "agent" = "admin") {
 beforeEach(() => { navigation.query = ""; });
 
 describe("Inbox folders", () => {
+  it("replaces the status chip and preview while a ticket is processing", () => {
+    const fetchActivity = vi.fn(() => new Promise<Response>(() => {}));
+    vi.stubGlobal("fetch", fetchActivity);
+    const view = render(
+      <TicketActivityProvider initial={{ version: "a", mailboxChecks: {}, processing: [{
+        id: rows[0].id, workId: "run", status: "running", startedAt: now, step: "choosing",
+      }] }}>
+        <TicketList rows={rows} counts={countFolders(rows)} mailboxes={[mailbox]} viewer={{ role: "admin", id: "viewer" }} now={now} />
+      </TicketActivityProvider>,
+    );
+    try {
+      const active = screen.getByRole("link", { name: "New email" });
+      expect(within(active).getByTestId("ticket-status")).toHaveTextContent("Processing");
+      expect(within(active).getByText("Choosing how to handle it")).toBeVisible();
+      expect(within(active).queryByText("New", { exact: true })).not.toBeInTheDocument();
+      expect(within(screen.getByRole("link", { name: "Waiting email" })).getByTestId("ticket-status")).not.toHaveTextContent("Processing");
+    } finally {
+      view.unmount();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("updates the check time from polling without refreshing the list", async () => {
+    const personal = { id: "personal", address: "personal@example.test", lastPolledAt: null };
+    const initial = { version: "a", processing: [], mailboxChecks: {} };
+    const supportCheck = "2026-12-22T11:59:00.000Z";
+    const personalCheck = "2026-12-22T12:00:00.000Z";
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({
+      ...initial, mailboxChecks: { support: supportCheck, personal: personalCheck },
+    })));
+    const inbox = () => (
+      <TicketActivityProvider initial={initial}>
+        <TicketList rows={rows} counts={countFolders(rows)} mailboxes={[mailbox, personal]}
+          viewer={{ role: "admin", id: "viewer" }} now={now} />
+      </TicketActivityProvider>
+    );
+    const view = render(inbox());
+    try {
+      const checkedTime = () => screen.getByText("Checked").querySelector("time");
+      await waitFor(() => expect(checkedTime()).toHaveAttribute("datetime", personalCheck));
+      navigation.query = "mailbox=support";
+      view.rerender(inbox());
+      expect(checkedTime()).toHaveAttribute("datetime", supportCheck);
+      expect(navigation.refresh).not.toHaveBeenCalled();
+      expect(screen.queryByRole("button", { name: "New activity" })).not.toBeInTheDocument();
+    } finally {
+      view.unmount();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("shows pending review before date groups and links to the filed folder", () => {
     list();
     const headings = screen.getAllByRole("heading", { level: 2 });

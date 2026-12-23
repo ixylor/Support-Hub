@@ -8,15 +8,22 @@ const entities: Record<string, string> = {
   "'": "&#39;",
 };
 
+export function trimEmailUrlPunctuation(value: string): string {
+  let end = value.length;
+  while (end > 0 && /[.,!?:]/.test(value[end - 1])) end--;
+  let url = value.slice(0, end);
+  if (url.endsWith(";") && !url.endsWith("&amp;")) url = url.slice(0, -1);
+  let excessClosingParens = url.split(")").length - url.split("(").length;
+  while (excessClosingParens > 0 && url.endsWith(")")) {
+    url = url.slice(0, -1);
+    excessClosingParens -= 1;
+  }
+  return url;
+}
+
 export function linkify(escaped: string): string {
   return escaped.replace(/\bhttps?:\/\/(?:(?!&(?:lt|gt|quot|#39);)[^\s])+/gi, (match) => {
-    let url = match.replace(/[.,!?:]+$/, "");
-    if (url.endsWith(";") && !url.endsWith("&amp;")) url = url.slice(0, -1);
-    let excessClosingParens = url.split(")").length - url.split("(").length;
-    while (excessClosingParens > 0 && url.endsWith(")")) {
-      url = url.slice(0, -1);
-      excessClosingParens -= 1;
-    }
+    const url = trimEmailUrlPunctuation(match);
     if (!URL.canParse(url)) return match;
     return '<a href="' + url + '">' + url + "</a>" + match.slice(url.length);
   });

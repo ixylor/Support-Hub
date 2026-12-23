@@ -8,12 +8,14 @@ import { Spinner } from "@/components/ui/spinner";
 import { toast } from "@/components/ui/toast";
 import { ReplyEditor } from "@/components/reply-editor";
 import { MailboxBadge } from "@/components/mailbox-badge";
+import { useTicketActivity } from "../live-ticket-refresh";
+import { cn } from "@/lib/utils";
 import type { MailboxBadgeMailbox } from "@/lib/mailbox/types";
 import {
   MAX_REPLY_TEXT, replyDocumentFromText, replyDocumentHasText, replyDocumentToText, validateReplyDocument,
 } from "@/lib/mail/reply-document";
 
-export function ManualReply({ ticketId, saveAsDraft, mailbox, mailUnavailable, hasMessages, requester, replyBlocked, draftingBlocked }: {
+export function ManualReply({ ticketId, saveAsDraft, mailbox, mailUnavailable, hasMessages, requester, replyBlocked, draftingBlocked, hideWhenEmpty }: {
   ticketId: string;
   saveAsDraft: boolean;
   mailbox: MailboxBadgeMailbox;
@@ -22,8 +24,10 @@ export function ManualReply({ ticketId, saveAsDraft, mailbox, mailUnavailable, h
   requester: string;
   replyBlocked?: string;
   draftingBlocked?: string;
+  hideWhenEmpty?: boolean;
 }) {
   const router = useRouter();
+  const { processing } = useTicketActivity();
   const sendHelp = useId();
   const draftHelp = useId();
   const requestId = useRef<string | null>(null);
@@ -34,10 +38,13 @@ export function ManualReply({ ticketId, saveAsDraft, mailbox, mailUnavailable, h
   const body = replyDocumentToText(document);
   const hasText = replyDocumentHasText(document);
   const hasUnsentWork = JSON.stringify(document) !== JSON.stringify(replyDocumentFromText(""));
-  const sendReason = replyBlocked ?? mailUnavailable ?? (!hasText ? "Type a reply first."
+  const working = processing.has(ticketId);
+  const workReason = working ? "This email is still being processed." : undefined;
+  const sendReason = workReason ?? replyBlocked ?? mailUnavailable ?? (!hasText ? "Type a reply first."
     : body.length > MAX_REPLY_TEXT ? "Reply is too long."
     : !validateReplyDocument(document) ? "The reply exceeds the formatting limit." : undefined);
-  const draftReason = draftingBlocked ?? (!hasMessages ? "Wait for a customer email first." : hasText ? "Clear your reply to request a draft." : undefined);
+  const draftReason = workReason ?? draftingBlocked ?? (!hasMessages ? "Wait for a customer email first." : hasText ? "Clear your reply to request a draft." : undefined);
+  const hidden = (working || hideWhenEmpty) && !hasUnsentWork && !busy;
 
   async function submit(action: "draft" | "send") {
     if (busy || (action === "send" ? sendReason : draftReason)) return;
@@ -75,10 +82,10 @@ export function ManualReply({ ticketId, saveAsDraft, mailbox, mailUnavailable, h
   }
 
   return (
-    <section aria-label="Reply to customer" className="reply-dock flex min-w-0 flex-col gap-2 border-t bg-background px-4 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] md:px-6"
+    <section aria-label="Reply to customer" hidden={hidden} className={cn("reply-dock min-w-0 flex-col gap-2 border-t bg-background px-4 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] md:px-6", hidden ? "hidden" : "flex")}
       data-pause-ticket-refresh={hasUnsentWork || busy ? "" : undefined}>
       <p className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">From <MailboxBadge mailbox={mailbox} /></p>
-      <ReplyEditor key={editorVersion} label="Manual reply" document={document} readOnly={busy !== null}
+      <ReplyEditor key={editorVersion} ticketId={ticketId} label="Manual reply" document={document} readOnly={busy !== null}
         onChange={setDocument} placeholder={"Reply to " + requester} />
       <div className="flex flex-wrap items-center gap-2 max-md:[&>button]:flex-1">
         <Button size="sm" variant="outline" disabled={!!busy || !!draftReason} aria-describedby={draftReason ? draftHelp : undefined}

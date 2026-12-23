@@ -1,3 +1,5 @@
+import { MAX_MESSAGE_PICTURE_BYTES, MAX_MESSAGE_PICTURES, normalizeContentId } from "./inline-picture";
+
 const ALLOWED_TAGS = new Set([
   "a", "b", "blockquote", "br", "caption", "center", "code", "dd", "div", "dl",
   "dt", "em", "font", "h1", "h2", "h3", "h4", "h5", "h6", "hr", "i", "img",
@@ -108,13 +110,17 @@ export const EMAIL_STYLE = [
   ".email-body table,.email-body pre{max-width:100%!important}",
   ".email-body pre{white-space:pre-wrap}",
   ".email-body a{color:#154e9c;text-decoration:underline}",
+  ".email-body .picture-placeholder{display:inline-flex;vertical-align:middle;flex-direction:column;align-items:center;justify-content:center;max-width:100%!important;overflow:hidden;background:#f3f4f6;color:#4b5563;font:12px/1.3 system-ui,sans-serif;text-align:center}",
+  ".email-body .picture-failed{min-width:min(100%,8rem);min-height:2.8em;overflow:visible}",
+  ".email-body .picture-retry{color:#154e9c;text-decoration:underline}",
 ].join("");
 
 function safeUrl(value: string, image: boolean): string | null {
+  if (image && /^cid:/i.test(value.trim())) return value.trim();
   try {
     const url = new URL(value);
     if (image) {
-      if (url.protocol === "https:" || url.protocol === "cid:") return url.href;
+      if (url.protocol === "https:") return url.href;
       return /^data:image\/(?:png|jpeg|gif|webp|avif);base64,[a-z0-9+/=\s]+$/i.test(value) ? value : null;
     }
     return ["http:", "https:", "mailto:"].includes(url.protocol) ? url.href : null;
@@ -210,4 +216,79 @@ export function emailDocument(markup: string): string {
     '<meta name="referrer" content="no-referrer">' +
     '<style>html,body{margin:0;color-scheme:light}' + EMAIL_STYLE + '</style>' +
     '</head><body><div class="email-body">' + markup + '</div></body></html>';
+}
+
+export type PictureResult =
+  | { kind: "ready"; dataUrl: string; attachmentIds: string[] }
+  | { kind: "failed"; reason: string };
+
+function cidImages(root: DocumentFragment) {
+  return Array.from(root.querySelectorAll<HTMLImageElement>("img[src]")).flatMap((image) => {
+    const src = image.getAttribute("src") ?? "";
+    return /^cid:/i.test(src) ? [{ image, id: normalizeContentId(src.slice(4)) }] : [];
+  });
+}
+
+export function emailPictureIds(markup: string, doc: Document): string[] {
+  const template = doc.createElement("template");
+  template.innerHTML = markup;
+  return [...new Set(cidImages(template.content).slice(0, MAX_MESSAGE_PICTURES).flatMap(({ id }) => id ? [id] : []))];
+}
+
+export type PictureAction = { slot: number; kind: "open" | "retry"; id: string; label: string };
+
+export function renderEmailPictures(
+  markup: string, doc: Document, pictures: ReadonlyMap<string, PictureResult>, requested: ReadonlySet<string>,
+): { markup: string; actions: PictureAction[] } {
+  const template = doc.createElement("template");
+  template.innerHTML = markup;
+  const actions: PictureAction[] = [];
+  const owner = template.content.ownerDocument;
+  let embedded = 0;
+  for (const [slot, { image, id }] of cidImages(template.content).entries()) {
+    const picture = id ? pictures.get(id) : undefined;
+    const alt = image.alt.trim();
+    const limited = slot >= MAX_MESSAGE_PICTURES || (picture?.kind === "ready" &&
+      embedded + picture.dataUrl.length > Math.ceil(MAX_MESSAGE_PICTURE_BYTES / 3) * 4 + MAX_MESSAGE_PICTURES * 32);
+    if (!limited && id && picture?.kind === "ready") {
+      embedded += picture.dataUrl.length;
+      image.src = picture.dataUrl;
+      image.dataset.pictureAction = String(slot);
+      actions.push({ slot, kind: "open", id, label: alt || "Email picture" });
+      continue;
+    }
+    const placeholder = owner.createElement("span");
+    placeholder.className = "picture-placeholder";
+    placeholder.style.cssText = image.style.cssText;
+    const width = image.getAttribute("width") ?? "";
+    const height = image.getAttribute("height") ?? "";
+    const dimension = (value: string) => /^\d{1,5}%?$/.test(value) ? value.endsWith("%") ? value : `${value}px` : "";
+    placeholder.style.width ||= dimension(width) || "10rem";
+    placeholder.style.height ||= dimension(height);
+    const pixelWidth = /^(\d+(?:\.\d+)?)px$/.exec(placeholder.style.width)?.[1];
+    const pixelHeight = /^(\d+(?:\.\d+)?)px$/.exec(placeholder.style.height)?.[1];
+    if (Number(pixelWidth) > 0 && Number(pixelHeight) > 0) {
+      placeholder.style.aspectRatio = `${pixelWidth} / ${pixelHeight}`;
+      placeholder.style.height = "auto";
+    }
+    if (limited || !id || !requested.has(id) || picture?.kind === "failed") {
+      placeholder.classList.add("picture-failed");
+      placeholder.title = picture?.kind === "failed" ? picture.reason : !id ? "Invalid picture reference." : "Picture limit reached.";
+      placeholder.textContent = alt || "Picture unavailable";
+      if (!limited && id && requested.has(id)) {
+        const retry = owner.createElement("span");
+        retry.className = "picture-retry";
+        retry.textContent = "Try again";
+        retry.dataset.pictureAction = String(slot);
+        actions.push({ slot, kind: "retry", id, label: `Try again: ${alt || "Picture unavailable"}` });
+        placeholder.append(retry);
+      }
+    } else {
+      if (!placeholder.style.height && !placeholder.style.aspectRatio) placeholder.style.height = "1.6em";
+      placeholder.setAttribute("role", "status");
+      placeholder.setAttribute("aria-label", "Loading picture");
+    }
+    image.replaceWith(placeholder);
+  }
+  return { markup: template.innerHTML, actions };
 }

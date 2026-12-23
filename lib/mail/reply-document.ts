@@ -51,7 +51,7 @@ function validMark(value: unknown): value is Mark {
 
 const blockTypes = ["paragraph", "blockquote", "bulletList", "orderedList"];
 
-export function validateReplyDocument(value: unknown): ReplyDocument | null {
+export function validateReplyDocument(value: unknown, onTextLimit?: () => void): ReplyDocument | null {
   let nodes = 0;
   let textLength = 0;
   let attributesLength = 0;
@@ -69,7 +69,11 @@ export function validateReplyDocument(value: unknown): ReplyDocument | null {
     switch (node.type) {
       case "text": {
         if (!only(node, "type", "text", "marks") || typeof node.text !== "string" || !node.text ||
-          (textLength += node.text.length) > MAX_REPLY_TEXT || /[\r\u0000]/.test(node.text)) return false;
+          /[\r\u0000]/.test(node.text)) return false;
+        if ((textLength += node.text.length) > MAX_REPLY_TEXT) {
+          onTextLimit?.();
+          return false;
+        }
         if (!Object.hasOwn(node, "marks")) return true;
         const marks = node.marks;
         if (!Array.isArray(marks) || marks.length > 5 || !Array.from(marks).every(validMark) ||

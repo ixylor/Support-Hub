@@ -35,7 +35,7 @@ export async function POST(
       return NextResponse.json({ error: RUN_REASONS[result.code], code: result.code }, { status: 409 });
     }
     drainAfterResponse();
-    return NextResponse.json({ ok: true, runId: result.run.id });
+    return NextResponse.json({ ok: true, runId: result.run.id, workId: result.run.jobId ?? result.run.id });
   } catch {
     return NextResponse.json({ error: "Could not queue the workflow. Try again." }, { status: 503 });
   }

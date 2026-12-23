@@ -1,6 +1,7 @@
 import { MailboxAccessError, MailboxRequestError } from "@/lib/mailbox/errors";
 import { htmlToText, normalizeMailText } from "@/lib/mail/html-to-text";
-import type { AttachmentRef, MailProvider, ProviderMessage } from "../provider";
+import type { AttachmentDownloadOptions, AttachmentRef, InlineAttachmentRef, MailProvider, ProviderMessage } from "../provider";
+import { readAttachmentBytes } from "../attachment-bytes";
 
 const GRAPH_BASE = "https://graph.microsoft.com/v1.0";
 export const MICROSOFT_MESSAGE_LIMIT = 200;
@@ -138,6 +139,33 @@ async function listAttachments(
   }));
 }
 
+async function listInlineAttachments(accessToken: string, messageId: string, mailboxAddress: string): Promise<InlineAttachmentRef[]> {
+  const path = `/messages/${encodeURIComponent(messageId)}/attachments`;
+  let url: string | undefined = graphMailboxUrl(mailboxAddress,
+    `${path}?$select=id,name,contentType,size,microsoft.graph.fileAttachment/contentId`);
+  const pages = new Set<string>();
+  const attachments: InlineAttachmentRef[] = [];
+  while (url) {
+    if (pages.has(url) || new URL(url).origin !== new URL(GRAPH_BASE).origin) {
+      throw new Error("Microsoft Graph returned an invalid attachment pagination URL.");
+    }
+    pages.add(url);
+    const response = await graphRequest(url, accessToken, "inline attachment list", {
+      headers: { Prefer: IMMUTABLE_ID_PREFER },
+    });
+    const page = await response.json() as {
+      value: Array<{ id: string; name: string; contentType: string; size?: number; contentId?: string }>;
+      "@odata.nextLink"?: string;
+    };
+    for (const item of page.value) {
+      if (item.contentId) attachments.push({ id: item.id, filename: item.name,
+        contentType: item.contentType, sizeBytes: item.size, contentId: item.contentId });
+    }
+    url = page["@odata.nextLink"];
+  }
+  return attachments;
+}
+
 interface GraphMessage {
   id: string;
   conversationId: string;
@@ -222,19 +250,22 @@ async function getNewMessages(accessToken: string, cursor: string | null, mailbo
 }
 
 async function downloadAttachment(
-  accessToken: string, providerMessageId: string, attachment: AttachmentRef, mailboxAddress: string
+  accessToken: string, providerMessageId: string, attachment: AttachmentRef, mailboxAddress: string,
+  options?: AttachmentDownloadOptions,
 ): Promise<Buffer> {
+  const path = `/messages/${encodeURIComponent(providerMessageId)}/attachments/${encodeURIComponent(attachment.id)}`;
   const response = await graphRequest(
-    graphMailboxUrl(mailboxAddress, `/messages/${encodeURIComponent(providerMessageId)}/attachments/${encodeURIComponent(attachment.id)}`),
+    graphMailboxUrl(mailboxAddress, options ? `${path}/$value` : path),
     accessToken,
     "attachment download",
-    { headers: { Prefer: IMMUTABLE_ID_PREFER } }
+    { headers: { Prefer: IMMUTABLE_ID_PREFER }, signal: options?.signal }
   );
+  if (options) return readAttachmentBytes(response, options.maxBytes);
   const data = await response.json() as { contentBytes: string };
   return Buffer.from(data.contentBytes, "base64");
 }
 
-export const microsoftGraphProvider = { getNewMessages, listAttachments, downloadAttachment } satisfies MailProvider;
+export const microsoftGraphProvider = { getNewMessages, listAttachments, listInlineAttachments, downloadAttachment } satisfies MailProvider;
 
 type GraphBody = { content: string; contentType?: string };
 

@@ -1,17 +1,16 @@
 "use client";
 
-import { useState, useSyncExternalStore, useTransition } from "react";
+import { useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { Archive, RefreshCw, Search } from "lucide-react";
+import { Archive, Search } from "lucide-react";
 import { ImeldLogo } from "@/components/brand/imeld-logo";
 import { InboxTrayIllustration } from "@/components/brand/illustrations";
 import { MobileFolders } from "@/components/dashboard/nav";
-import { Button } from "@/components/ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia } from "@/components/ui/empty";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
-import { filterInbox, folderHref, FOLDERS, groupInbox, inboxFields, inboxFilters, selectedFolder, ticketHref, type Folder, type InboxMailbox, type InboxRow } from "@/lib/tickets/inbox";
+import { filterInbox, folderHref, FOLDERS, groupInbox, inboxFields, inboxFilters, selectedFolder, ticketHref, TICKETS_PATH, type Folder, type InboxMailbox, type InboxRow } from "@/lib/tickets/inbox";
 import type { TicketViewer } from "@/lib/tickets/queries";
 import { cn } from "@/lib/utils";
 import { QueueControls } from "./queue-controls";
@@ -19,6 +18,9 @@ import { TicketAvatar } from "./ticket-avatar";
 import { TicketPriorityLabel, TicketStatusLabel } from "./ticket-labels";
 import { TicketRows } from "./ticket-rows";
 import { LocalTime } from "./local-time";
+import { NewTicketActivity, TicketRefreshButton, useTicketActivity } from "./live-ticket-refresh";
+import { ProcessingChip } from "./processing";
+import { PROCESSING_STEPS } from "@/lib/tickets/activity";
 
 const subscribe = () => () => {};
 const browserTimeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -36,7 +38,7 @@ export function TicketList({ rows, viewer, counts, mailboxes, now }: {
   const params = useSearchParams();
   const query = new URLSearchParams(params);
   const [search, setSearch] = useState("");
-  const [refreshing, startRefresh] = useTransition();
+  const { processing, mailboxChecks } = useTicketActivity();
   const timeZone = useSyncExternalStore(subscribe, browserTimeZone, serverTimeZone);
   const admin = viewer.role === "admin";
   const queue = selectedFolder(query, admin);
@@ -44,9 +46,12 @@ export function TicketList({ rows, viewer, counts, mailboxes, now }: {
   const filters = inboxFilters(query, fields);
   const visible = filterInbox(rows, viewer, queue, filters, search);
   const groups = queue === "inbox" ? groupInbox(visible, new Date(now), timeZone) : [{ label: "", rows: visible }];
-  const lastPolledAt = mailboxes.reduce<Date | null>((latest, box) => (
-    box.lastPolledAt && (!filters.mailbox || filters.mailbox === box.id) && (!latest || box.lastPolledAt > latest) ? box.lastPolledAt : latest
-  ), null);
+  const lastPolledAt = mailboxes.reduce<Date | null>((latest, box) => {
+    if (filters.mailbox && filters.mailbox !== box.id) return latest;
+    const live = mailboxChecks[box.id];
+    const checked = live === undefined ? box.lastPolledAt : live === null ? null : new Date(live);
+    return checked && (!latest || checked > latest) ? checked : latest;
+  }, null);
   const showFiled = admin && queue === "inbox" && counts.triaged_out > 0;
   const filedQuery = new URLSearchParams(query);
   filedQuery.delete("status");
@@ -71,15 +76,16 @@ export function TicketList({ rows, viewer, counts, mailboxes, now }: {
         <div className="evergreen-rail flex min-w-0 flex-col gap-3 bg-sidebar px-4 pt-4 pb-3 text-sidebar-foreground md:contents md:text-foreground">
           <div className="flex items-center justify-between gap-2 md:hidden">
             <ImeldLogo className="h-8 w-auto" />
-            <Button variant="ghost" size="icon-lg" aria-label="Refresh" aria-busy={refreshing} onClick={() => startRefresh(() => router.refresh())}><RefreshCw /></Button>
+            <TicketRefreshButton />
           </div>
           <div className="flex min-w-0 items-center justify-between gap-2 md:mb-3">
             <h1 className="text-[26px] leading-tight tracking-tight max-md:text-[30px]">{title}</h1>
             <div className="flex shrink-0 items-center gap-1 text-[13px] text-sidebar-muted md:text-muted-foreground">
-              <Button className="hidden md:inline-flex" variant="ghost" size="icon-sm" aria-label="Refresh" aria-busy={refreshing} onClick={() => startRefresh(() => router.refresh())}><RefreshCw /></Button>
+              <TicketRefreshButton className="hidden md:inline-flex" />
               {lastPolledAt && <span>Checked <LocalTime at={lastPolledAt} format="checked" /></span>}
             </div>
           </div>
+          {pathname === TICKETS_PATH && <NewTicketActivity className="self-start md:mb-2" />}
           <div className="flex min-w-0 gap-2 md:mb-2">
             <InputGroup className="inbox-search h-11 min-w-0 flex-1 md:h-9">
               <InputGroupAddon aria-hidden="true" className="pl-2.5"><Search /></InputGroupAddon>
@@ -119,6 +125,8 @@ export function TicketList({ rows, viewer, counts, mailboxes, now }: {
                 {group.label && <h2 className="px-4 pt-3 pb-1.5 text-[13px] font-semibold text-muted-foreground">{group.label}</h2>}
                 <ul aria-label="Tickets">
                   {group.rows.map((ticket) => {
+                    const work = processing.get(ticket.id);
+                    const preview = work?.step ? PROCESSING_STEPS[work.step] : ticket.preview?.replace(/\s+/g, " ").trim();
                     const current = pathname === "/dashboard/tickets/" + ticket.id;
                     const emphasized = ticket.status === "new" || ticket.status === "pending_review";
                     const tag = ticket.status === "pending_review"
@@ -142,9 +150,9 @@ export function TicketList({ rows, viewer, counts, mailboxes, now }: {
                               </span>
                             </div>
                             <div className={cn("truncate font-heading", emphasized ? "font-extrabold" : "font-bold")} title={ticket.subject}>{ticket.subject}</div>
-                            {ticket.preview?.trim() && <div className="truncate text-muted-foreground">{ticket.preview.replace(/\s+/g, " ").trim()}</div>}
+                            {preview && <div className="truncate text-muted-foreground">{preview}</div>}
                             <div className="mt-1.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-                              <TicketStatusLabel status={ticket.status} tag={tag} />
+                              {work ? <ProcessingChip /> : <TicketStatusLabel status={ticket.status} tag={tag} />}
                               {(ticket.priority === "high" || ticket.priority === "urgent") && <TicketPriorityLabel priority={ticket.priority} />}
                               <span data-testid="ticket-mailbox" className="max-w-full truncate text-xs text-muted-foreground" title={ticket.mailbox.address}>
                                 {ticket.mailbox.address}

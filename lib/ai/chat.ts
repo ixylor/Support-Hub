@@ -10,6 +10,7 @@ export interface ChatRequest {
   // A JSON Schema object. Azure requires additionalProperties: false and
   // every property listed in `required` when strict mode is on.
   schema: Record<string, unknown>;
+  signal?: AbortSignal;
 }
 
 export interface ChatResult<T> {
@@ -34,7 +35,9 @@ function isRetryableStatus(status: number): boolean {
 export const azureChatClient: ChatClient = async <T>(
   request: ChatRequest
 ): Promise<ChatResult<T>> => {
+  request.signal?.throwIfAborted();
   const credentials = await getAzureCredentials();
+  request.signal?.throwIfAborted();
   if (!credentials) {
     throw new AiNotConfiguredError(
       "Azure OpenAI credentials are not configured. Set them in Settings → AI Provider."
@@ -47,6 +50,7 @@ export const azureChatClient: ChatClient = async <T>(
   try {
     response = await fetch(url, {
       method: "POST",
+      ...(request.signal && { signal: request.signal }),
       headers: { "api-key": credentials.apiKey, "content-type": "application/json" },
       body: JSON.stringify({
         messages: [
@@ -61,6 +65,7 @@ export const azureChatClient: ChatClient = async <T>(
       }),
     });
   } catch (error) {
+    request.signal?.throwIfAborted();
     throw new RetryableAiError(`Chat request failed to reach Azure: ${(error as Error).message}`);
   }
 

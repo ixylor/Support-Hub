@@ -1,12 +1,10 @@
 "use client";
 
-import { useRouter } from "next/navigation";
 import { useId, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { Sheet, SheetClose, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { Separator } from "@/components/ui/separator";
-import { toast } from "@/components/ui/toast";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import type { ApprovalDecision } from "@/lib/workflow/approvals";
@@ -17,6 +15,10 @@ import {
   MAX_REPLY_TEXT, replyDocumentFromText, replyDocumentHasText, replyDocumentToText, validateReplyDocument,
 } from "@/lib/mail/reply-document";
 import { replyApprovalDecision } from "./reply-approval-decision";
+import { NewTicketActivity, useTicketActivity } from "../live-ticket-refresh";
+import { ProcessingPanel } from "../processing";
+import { decisionStep } from "@/lib/tickets/activity";
+import { cn } from "@/lib/utils";
 
 export interface ApprovalProposal {
   body?: string;
@@ -44,7 +46,7 @@ export function ApprovalPanel({
   mailUnavailable?: string;
   blockedReason?: string;
 }) {
-  const router = useRouter();
+  const { beginWork, processing } = useTicketActivity();
   const helpId = useId();
   const mobile = useIsMobile();
   const [sheetOpen, setSheetOpen] = useState(false);
@@ -66,40 +68,39 @@ export function ApprovalPanel({
     : (isSend ? mailUnavailable : undefined) ?? (changed && !replyDocumentHasText(document) ? "Type a reply first."
       : isSend && text.length > MAX_REPLY_TEXT ? "Reply is too long."
       : changed && !validateReplyDocument(document) ? "The reply exceeds the formatting limit." : undefined));
-  const heading = resolved ? "Review recorded" : isSend ? "Reply ready for you to check"
+  const heading = isSend ? "Reply ready for you to check"
     : kind === "escalate" ? "This one needs a person" : "Needs your review";
   const confidenceLabel = Math.round(confidence * 100) + "% confidence";
-  const paused = busy || (!resolved && (changed || note.length > 0));
+  const paused = busy || changed || note.length > 0;
+  const work = processing.get(ticketId);
 
   async function decide(decision: ApprovalDecision, fields: Record<string, unknown> = {}) {
     if (busy || resolved || blockedReason || (reason && (decision === "approve" || decision === "edit" || decision === "reject_feedback"))) return;
     setBusy(decision);
     setError(null);
+    const settle = beginWork(ticketId, decisionStep(decision, kind, saveAsDraft), approvalId);
     try {
       const response = await fetch(`/api/tickets/${ticketId}/approvals/${approvalId}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ decision, ...fields }),
       });
-      const payload = (await response.json().catch(() => null)) as { error?: string; code?: string } | null;
-      if (response.status === 409) {
-        if (payload?.code === "approval_not_pending") setResolved(true);
-        toast.add({ description: payload?.error ?? "This review is no longer pending.", type: "error" });
-        router.refresh();
-      } else if (!response.ok) {
-        throw new Error(payload?.error ?? "Could not record the decision.");
-      } else {
-        setResolved(true);
-        router.refresh();
-      }
+      const payload = (await response.json().catch(() => null)) as { error?: string } | null;
+      if (!response.ok) throw new Error(payload?.error ?? "Could not record the decision.");
+      setResolved(true);
+      setSheetOpen(false);
+      settle(approvalId);
     } catch (error) {
+      settle(null);
       setError(error instanceof Error ? error.message : "Could not record the decision.");
     } finally {
       setBusy(null);
     }
   }
 
-  const controls = !resolved && (
+  if (resolved) return null;
+
+  const controls = (
     <div className="flex shrink-0 flex-col gap-2">
       {feedbackOpen && (
         <Textarea aria-label="What was wrong" autoFocus value={note} rows={2} readOnly={!!busy} className="max-h-[16dvh] resize-y"
@@ -112,7 +113,7 @@ export function ApprovalPanel({
           <>
             <Button disabled={!!busy || !!reason} aria-describedby={reason ? helpId : undefined}
               aria-busy={busy === "reject_feedback"} onClick={() => decide("reject_feedback", { feedback: note })}>
-              {busy === "reject_feedback" && <Spinner />} Send back
+              {busy === "reject_feedback" && <Spinner aria-hidden="true" className="motion-reduce:animate-none" />} Send back
             </Button>
             <Button variant="ghost" disabled={!!busy} onClick={() => { setFeedbackOpen(false); setNote(""); }}>Cancel</Button>
           </>
@@ -121,7 +122,7 @@ export function ApprovalPanel({
             <Button disabled={!!busy || !!reason} aria-describedby={reason ? helpId : undefined} title={reason}
               className="max-md:w-full" aria-busy={busy === "approve" || busy === "edit"}
               onClick={() => changed ? decide(decision, { editedBody: text, document }) : decide(decision)}>
-              {(busy === "approve" || busy === "edit") && <Spinner />} {approveLabel}
+              {(busy === "approve" || busy === "edit") && <Spinner aria-hidden="true" className="motion-reduce:animate-none" />} {approveLabel}
             </Button>
             <Button variant="outline" disabled={!!busy || !!blockedReason} onClick={() => setFeedbackOpen(true)}>Ask for changes</Button>
             <Button variant="outline" disabled={!!busy || !!blockedReason} onClick={() => decide("take_over")}>Take over</Button>
@@ -145,7 +146,7 @@ export function ApprovalPanel({
       {isSend ? (
         <>
           <Separator />
-          <ReplyEditor label="Reply" document={document} readOnly={!!busy || resolved}
+          <ReplyEditor ticketId={ticketId} label="Reply" document={document} readOnly={!!busy}
             onChange={setDocument} placeholder={"Reply to " + requester} />
         </>
       ) : proposal.body && (
@@ -173,38 +174,40 @@ export function ApprovalPanel({
         className="border-t border-tint-border bg-tint px-4 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))]">
         <div className="flex items-baseline justify-between gap-2 text-tint-ink">
           <h2 className="font-heading font-extrabold">{heading}</h2>
-          {!resolved && <span className="text-xs tabular-nums">{confidenceLabel}</span>}
+          <span className="text-xs tabular-nums">{confidenceLabel}</span>
         </div>
-        {!resolved && (
-          <Sheet open={sheetOpen} onOpenChange={setSheetOpen}>
-            <p className="mt-1 truncate text-sm text-muted-foreground">{text.split(/\r?\n/).find((line) => line.trim())}</p>
-            <SheetTrigger render={<Button className="mt-3 w-full" size="lg">Read the reply</Button>} />
-            <SheetContent side="bottom" showCloseButton={false} className="dashboard-form data-[side=bottom]:h-[95dvh] gap-3 overflow-hidden rounded-t-2xl px-4 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))]"
-              data-pause-ticket-refresh={paused ? "" : undefined}>
-              <div className="flex shrink-0 items-center justify-between">
-                <SheetTitle className="font-heading text-xl font-extrabold">{resolved ? heading : "Your reply"}</SheetTitle>
-                <SheetClose render={<Button variant="ghost">Close</Button>} />
-              </div>
+        <Sheet open={sheetOpen} onOpenChange={(open) => { if (!busy) setSheetOpen(open); }}>
+          <p className="mt-1 truncate text-sm text-muted-foreground">{text.split(/\r?\n/).find((line) => line.trim())}</p>
+          <SheetTrigger render={<Button className="mt-3 w-full" size="lg">Read the reply</Button>} />
+          <SheetContent side="bottom" showCloseButton={false} className="dashboard-form data-[side=bottom]:h-[95dvh] gap-3 overflow-hidden rounded-t-2xl px-4 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))]"
+            data-ticket-review="">
+            <div className="flex shrink-0 items-center justify-between">
+              <SheetTitle className="font-heading text-xl font-extrabold">Your reply</SheetTitle>
+              <SheetClose render={<Button variant="ghost" disabled={!!busy}>Close</Button>} />
+            </div>
+            {busy && work && <ProcessingPanel work={work} />}
+            <div className={cn("min-h-0 flex-1 flex-col gap-3", busy ? "hidden" : "flex")}>
               <p className="text-xs text-muted-foreground">{confidenceLabel}</p>
               <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto">{details}</div>
               <Separator />
               {controls}
-            </SheetContent>
-          </Sheet>
-        )}
+              <NewTicketActivity />
+            </div>
+          </SheetContent>
+        </Sheet>
       </section>
     );
   }
 
   return (
     <section data-testid="approval-panel" data-pause-ticket-refresh={paused ? "" : undefined}
-      className="approval-dock flex min-h-0 min-w-0 flex-col border-t border-tint-border bg-tint max-md:pb-[env(safe-area-inset-bottom)] md:mx-6 md:mb-5 md:overflow-hidden md:rounded-xl md:border md:bg-background md:shadow-[0_7px_24px_-12px_var(--tint-border)]">
+      className={cn("approval-dock min-h-0 min-w-0 flex-col border-t border-tint-border bg-tint max-md:pb-[env(safe-area-inset-bottom)] md:mx-6 md:mb-5 md:overflow-hidden md:rounded-xl md:border md:bg-background md:shadow-[0_7px_24px_-12px_var(--tint-border)]", busy && work ? "hidden" : "flex")}>
       <div className="flex min-w-0 shrink-0 flex-wrap items-center justify-between gap-x-2 bg-tint px-4 py-2.5 text-tint-ink md:px-5">
         <h2 className="font-heading text-lg font-extrabold">{heading}</h2>
-        {!resolved && <span className="text-xs tabular-nums">{confidenceLabel}</span>}
+        <span className="text-xs tabular-nums">{confidenceLabel}</span>
       </div>
       <div className="flex min-h-0 min-w-0 flex-col gap-2.5 px-4 pb-4 md:px-5 md:pt-2.5">
-        {!resolved && <div className="flex min-h-0 flex-col gap-2.5 overflow-y-auto">{details}</div>}
+        <div className="flex min-h-0 flex-col gap-2.5 overflow-y-auto">{details}</div>
         {controls}
       </div>
     </section>

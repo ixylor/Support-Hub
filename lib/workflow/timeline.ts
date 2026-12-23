@@ -1,8 +1,9 @@
-import { asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { user } from "@/lib/auth/schema";
 import { db } from "@/lib/db/client";
 import { agents, kbChunks, kbEntries, llmLogs, ticketApprovals } from "@/lib/db/schema";
 import { describeAgentResponse } from "./describe-agent-response";
+import { REPLY_IMPROVEMENT_PREFIX } from "@/lib/mail/reply-improvement-thread";
 
 export interface TimelineEntry {
   id: string;
@@ -86,7 +87,8 @@ export async function getRunTimeline(ticketId: string): Promise<TimelineEntry[]>
       })
       .from(llmLogs)
       .leftJoin(agents, eq(agents.id, llmLogs.agentId))
-      .where(eq(llmLogs.ticketId, ticketId))
+      .where(and(eq(llmLogs.ticketId, ticketId),
+        sql`not coalesce(starts_with(${llmLogs.graphThreadId}, ${REPLY_IMPROVEMENT_PREFIX}), false)`))
       .orderBy(asc(llmLogs.createdAt)),
     db
       .select({ approval: ticketApprovals, reviewer: user.name })

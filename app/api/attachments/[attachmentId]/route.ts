@@ -1,114 +1,46 @@
-import { NextResponse } from "next/server";
-import { and, eq } from "drizzle-orm";
-import { auth } from "@/lib/auth/server";
+import { eq } from "drizzle-orm";
 import { db } from "@/lib/db/client";
-import { attachments, mailboxConnections, ticketMessages, tickets } from "@/lib/db/schema";
-import { getAccessToken } from "@/lib/mailbox/access-token";
-import { getActiveConnectionForMailbox } from "@/lib/mailbox/connection";
-import { MailboxCredentialsError } from "@/lib/mailbox/errors";
-import { getMailProvider } from "@/lib/ingestion/providers";
-
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-// Only these content types are safe to render inline. In particular, SVG and
-// HTML files are downloaded to avoid serving active content from our origin.
-const INLINE_CONTENT_TYPES = new Set([
-  "image/png",
-  "image/jpeg",
-  "image/gif",
-  "image/webp",
-  "image/avif",
-  "application/pdf",
-]);
-
-function notFound(): NextResponse {
-  return NextResponse.json({ error: "Not found" }, { status: 404 });
-}
+import { attachments } from "@/lib/db/schema";
+import {
+  attachmentResponse, getAttachmentViewer, notFound, openAttachmentMailbox,
+  findVisibleMail, UUID_PATTERN, withAttachmentMailbox,
+} from "@/lib/mail/live-attachments";
+import { mediaType, RASTER_IMAGE_TYPES } from "@/lib/mail/inline-picture";
 
 export async function GET(
   request: Request,
-  { params }: { params: Promise<{ attachmentId: string }> }
+  { params }: { params: Promise<{ attachmentId: string }> },
 ) {
-  const session = await auth.api.getSession({ headers: request.headers });
-  if (!session) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const viewer = await getAttachmentViewer(request);
+  if (!viewer) return Response.json({ error: "Unauthorized" }, { status: 401 });
 
   const { attachmentId } = await params;
   if (!UUID_PATTERN.test(attachmentId)) return notFound();
 
-  const viewer = session.user as { id: string; role: string };
-  const [attachment] = await db
-    .select({
-      filename: attachments.filename,
-      providerAttachmentId: attachments.providerAttachmentId,
-      contentType: attachments.contentType,
-      sizeBytes: attachments.sizeBytes,
-      providerMessageId: ticketMessages.providerMessageId,
-      mailbox: mailboxConnections,
-    })
-    .from(attachments)
-    .innerJoin(ticketMessages, eq(ticketMessages.id, attachments.ticketMessageId))
-    .innerJoin(tickets, eq(tickets.id, ticketMessages.ticketId))
-    .innerJoin(mailboxConnections, eq(mailboxConnections.id, tickets.mailboxConnectionId))
-    .where(
-      viewer.role === "admin"
-        ? eq(attachments.id, attachmentId)
-        : and(eq(attachments.id, attachmentId), eq(tickets.assignedToUserId, viewer.id))
-    );
+  const mail = await findVisibleMail(viewer, { attachmentId });
+  const attachment = mail?.attachment;
+  if (!mail || !attachment) return notFound();
 
-  if (!attachment) return notFound();
-
-  try {
-    const mailbox = await getActiveConnectionForMailbox(attachment.mailbox);
-    if (!mailbox) return NextResponse.json({ error: "The attachment's mailbox is disconnected." }, { status: 503 });
-    const provider = getMailProvider(mailbox.provider);
-    const accessToken = await getAccessToken(mailbox);
+  return withAttachmentMailbox(attachmentId, async () => {
+    const mailbox = await openAttachmentMailbox(mail);
     let providerAttachmentId = attachment.providerAttachmentId;
     if (!providerAttachmentId) {
-      // Backfill references for attachments ingested before live retrieval was
-      // introduced, using the metadata already kept for attachment history.
-      if (!provider.listAttachments) return notFound();
-      const candidates = (await provider.listAttachments(accessToken, attachment.providerMessageId, mailbox.mailboxAddress))
+      // Backfill only when the stored metadata identifies one attachment.
+      const candidates = (await mailbox.listAttachments())
         .filter((candidate) => candidate.filename === attachment.filename)
         .filter((candidate) => candidate.contentType === attachment.contentType)
         .filter((candidate) => !attachment.sizeBytes || candidate.sizeBytes === attachment.sizeBytes);
       if (candidates.length !== 1) return notFound();
       providerAttachmentId = candidates[0].id;
-      await db
-        .update(attachments)
-        .set({ providerAttachmentId })
-        .where(eq(attachments.id, attachmentId));
+      await db.update(attachments).set({ providerAttachmentId }).where(eq(attachments.id, attachmentId));
     }
-
-    const fileBuffer = await provider.downloadAttachment(accessToken, attachment.providerMessageId, {
+    const bytes = await mailbox.download({
       id: providerAttachmentId,
       filename: attachment.filename,
       contentType: attachment.contentType,
-    }, mailbox.mailboxAddress);
-
-    const mimeType = attachment.contentType.split(";")[0]?.trim().toLowerCase() ?? "";
-    const disposition = INLINE_CONTENT_TYPES.has(mimeType) ? "inline" : "attachment";
-    const asciiFallbackName = attachment.filename.replace(/[^\x20-\x7e]/g, "_").replace(/"/g, "");
-    const encodedFilename = encodeURIComponent(attachment.filename);
-
-    return new Response(new Uint8Array(fileBuffer), {
-      headers: {
-        "Content-Type": attachment.contentType,
-        "Content-Disposition": `${disposition}; filename="${asciiFallbackName}"; filename*=UTF-8''${encodedFilename}`,
-        "X-Content-Type-Options": "nosniff",
-        "Content-Length": String(fileBuffer.byteLength),
-        "Cache-Control": "private, max-age=0, no-cache",
-      },
     });
-  } catch (error) {
-    if (error instanceof MailboxCredentialsError) {
-      return NextResponse.json({ error: "Mailbox credentials are unavailable." }, { status: 503 });
-    }
-    console.error(`Live attachment fetch failed for ${attachmentId}:`, error);
-    return NextResponse.json(
-      { error: "The attachment could not be fetched from the mailbox." },
-      { status: 502 }
-    );
-  }
+    const mime = mediaType(attachment.contentType);
+    return attachmentResponse(bytes, attachment.contentType, attachment.filename,
+      RASTER_IMAGE_TYPES.has(mime) || mime === "application/pdf");
+  });
 }

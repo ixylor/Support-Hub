@@ -9,7 +9,8 @@ import { normalizeEmailBody } from "@/lib/mail/format";
 import { normalizeMailText } from "@/lib/mail/html-to-text";
 import { MAX_REPLY_TEXT, replyDocumentHasText, replyDocumentToHtml, replyDocumentToText, validateReplyDocument } from "@/lib/mail/reply-document";
 import { runAgent } from "@/lib/workflow/run-agent";
-import { azureChatClient } from "@/lib/ai/chat";
+import { azureChatClient as chat } from "@/lib/ai/chat";
+import { improveReply } from "@/lib/mail/improve-reply";
 import { getTicketWithMessages, type TicketViewer } from "@/lib/tickets/queries";
 import { splitQuotedContent } from "@/lib/tickets/quote-trim";
 import { markWaitingForCustomer } from "@/lib/tickets/reply-status";
@@ -57,7 +58,16 @@ export async function POST(
   if (!ticket) return NextResponse.json({ error: "Ticket not found." }, { status: 404 });
 
   const input = (await request.json().catch(() => null)) as { action?: string; body?: unknown; document?: unknown } | null;
-  const document = input?.document === undefined ? null : validateReplyDocument(input.document);
+  let tooLong = false;
+  const document = input?.document === undefined ? null : validateReplyDocument(input.document, () => { tooLong = true; });
+  if (input?.action === "improve") {
+    if (tooLong || (document && replyDocumentToText(document).length > MAX_REPLY_TEXT)) {
+      return NextResponse.json({ error: "Reply is too long." }, { status: 400 });
+    }
+    if (!document) return NextResponse.json({ error: "Invalid reply document." }, { status: 400 });
+    if (!replyDocumentHasText(document)) return NextResponse.json({ error: "Type a reply first." }, { status: 400 });
+    return improveReply(document, ticketId, viewer.id, request.signal, chat);
+  }
   if (input?.document !== undefined && (!document || input.action === "draft")) {
     return NextResponse.json({ error: "Invalid reply document." }, { status: 400 });
   }
@@ -82,7 +92,7 @@ export async function POST(
         schema: DRAFT_SCHEMA,
         ticketId,
         graphThreadId: `manual:${ticketId}`,
-        chat: azureChatClient,
+        chat,
       });
       const body = draftBody(result);
       if (!body) {

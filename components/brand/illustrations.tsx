@@ -58,3 +58,30 @@ export function InboxTrayIllustration({ className }: { className?: string }) {
     </svg>
   );
 }
+
+export function SignInIllustration({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 460 300" fill="none" aria-hidden="true" focusable="false" className={className}>
+      <ellipse cx="230" cy="274" rx="212" ry="13" fill="#07291F" />
+      <path d="M44 196l50-77h204l43 77v57H44z" fill="#7CC4AF" />
+      <g transform="rotate(-13 139 146)">
+        <rect x="69" y="85" width="140" height="107" rx="9" fill="#FFC24B" />
+        <path d="M74 96l65 48 65-48" stroke="#FFF0C7" strokeWidth="5" strokeLinecap="round" />
+      </g>
+      <g transform="rotate(9 244 135)">
+        <rect x="176" y="73" width="137" height="114" rx="10" fill="#F7FCFA" />
+        <path d="M182 83l63 49 62-49" stroke="#C6DDD5" strokeWidth="5" strokeLinecap="round" />
+        <circle cx="245" cy="134" r="10" fill="#3FBF8F" />
+      </g>
+      <rect x="109" y="133" width="175" height="90" rx="10" fill="#DCF1EA" />
+      <path d="M116 143l80 52 81-52" stroke="#AEDFCF" strokeWidth="6" strokeLinecap="round" />
+      <path d="M37 190h116l12 17h69l12-17h101l-13 66a15 15 0 0 1-15 12H65a15 15 0 0 1-15-12z" fill="#55A18B" />
+      <path d="M175 235h53" stroke="#BEE6DA" strokeWidth="7" strokeLinecap="round" />
+      <path d="M300 23h112a15 15 0 0 1 15 15v51a15 15 0 0 1-15 15h-65l-29 23v-23h-18a15 15 0 0 1-15-15V38a15 15 0 0 1 15-15z" fill="#FF6E1F" />
+      <path d="M310 52h92m-92 22h61" stroke="#fff" strokeWidth="7" strokeLinecap="round" />
+      <path d="M372 222h56l-7 42a7 7 0 0 1-7 6h-28a7 7 0 0 1-7-6z" fill="#F7FCFA" />
+      <path d="M400 222c-24-4-40-26-37-49 21 5 36 24 37 49zm0 0c-1-35 17-59 38-66 8 29-11 56-38 66z" fill="#3FBF8F" />
+      <path d="M400 222c-14-23-15-55-4-79 16 23 17 55 4 79z" fill="#2A9A71" />
+    </svg>
+  );
+}

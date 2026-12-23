@@ -11,6 +11,24 @@ describe("google workspace provider", () => {
     vi.unstubAllGlobals();
   });
 
+  it("finds content IDs in nested MIME parts, including bytes embedded in the part", async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(Response.json({ payload: { parts: [{ parts: [
+      { mimeType: "image/png", filename: "image.png", headers: [{ name: "cOnTeNt-Id", value: "<Picture@test>" }],
+        body: { attachmentId: "file-id", size: 128 } },
+      { mimeType: "image/gif", partId: "2", headers: [{ name: "Content-ID", value: "<Small@test>" }],
+        body: { data: base64url("GIF89a"), size: 6 } },
+      { mimeType: "image/png", filename: "image.png", body: { attachmentId: "other" } },
+    ] }] } }));
+    vi.stubGlobal("fetch", fetchMock);
+    const pictures = await googleWorkspaceProvider.listInlineAttachments("test-token", "stored/id");
+    expect(pictures).toHaveLength(2);
+    expect(pictures[0]).toMatchObject({ id: "file-id", contentId: "<Picture@test>" });
+    expect(pictures[1]).toMatchObject({ id: "part:2", contentId: "<Small@test>" });
+    const bytes = await googleWorkspaceProvider.downloadAttachment("test-token", "stored/id", pictures[1], undefined, { maxBytes: 6 });
+    expect(bytes.toString()).toBe("GIF89a");
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("/messages/stored%2Fid?format=full"), expect.anything());
+  });
+
   it("builds an authorization URL requesting offline access and gmail readonly scope", () => {
     const url = googleWorkspaceProvider.getAuthorizationUrl(
       "client-id",

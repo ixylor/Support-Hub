@@ -3,6 +3,7 @@
 import { Suspense, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ImeldLogo } from "@/components/brand/imeld-logo";
+import { SignInIllustration } from "@/components/brand/illustrations";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
@@ -41,13 +42,14 @@ export default function LoginPage() {
   }
 
   return (
-    <main className="support-form grid min-h-svh md:grid-cols-[minmax(0,3fr)_minmax(0,4fr)]">
-      <div className="bg-sidebar px-[clamp(20px,4.5vw,64px)] py-8 text-sidebar-foreground">
+    <main className="support-form grid min-h-svh content-start min-[821px]:grid-cols-[minmax(0,3fr)_minmax(0,4fr)] min-[821px]:content-stretch">
+      <div className="evergreen-rail bg-sidebar px-[clamp(20px,4.5vw,64px)] py-8 text-sidebar-foreground">
         <ImeldLogo className="h-8 w-auto" />
         <h1 className="mt-[clamp(28px,7vh,64px)] text-[clamp(38px,4.6vw,60px)] leading-none font-black tracking-tight">Welcome back</h1>
         <p className="mt-4 text-lg text-sidebar-muted">Sign in to your support workspace.</p>
+        <SignInIllustration className="my-8 hidden w-full max-w-[460px] min-[821px]:block" />
       </div>
-      <div className="mx-auto flex w-full max-w-md flex-col gap-5 px-5 py-10 md:py-24">
+      <div className="mx-auto flex w-full max-w-md flex-col gap-5 self-start px-5 py-10 min-[821px]:pt-[clamp(6rem,22vh,13rem)]">
         <form onSubmit={handleEmailSignIn} className="support-request">
           <FieldGroup className="gap-5">
             <Field className="gap-1.5">

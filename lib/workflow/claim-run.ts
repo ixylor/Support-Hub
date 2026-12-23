@@ -33,7 +33,7 @@ export async function claimWorkflowRun(
     if (trigger === "retry") {
       if (previous?.status !== "failed") return { code: "not_failed" };
       [run] = await tx.update(workflowRuns).set({
-        trigger, jobId, status: "queued", error: null, startedAt: null, finishedAt: null,
+        trigger, jobId, status: "queued", error: null, createdAt: new Date(), startedAt: null, finishedAt: null,
       }).where(eq(workflowRuns.id, previous.id)).returning();
     } else {
       if (previous || (trigger === "manual" && await hasReplySince(ticketId, inbound.sentAt, tx))) return { code: "already_processed" };

@@ -5,6 +5,16 @@ export interface AttachmentRef {
   sizeBytes?: number;
 }
 
+export interface InlineAttachmentRef extends AttachmentRef {
+  contentId: string;
+  embeddedData?: string;
+}
+
+export interface AttachmentDownloadOptions {
+  maxBytes: number;
+  signal?: AbortSignal;
+}
+
 export interface ProviderMessage {
   providerMessageId: string;
   providerThreadId: string;
@@ -37,11 +47,13 @@ export interface MailProvider {
     accessToken: string, cursor: string | null, mailboxAddress: string, signal?: AbortSignal
   ): Promise<FetchMessagesResult>;
   listAttachments?(accessToken: string, providerMessageId: string, mailboxAddress: string): Promise<AttachmentRef[]>;
+  listInlineAttachments(accessToken: string, providerMessageId: string, mailboxAddress: string): Promise<InlineAttachmentRef[]>;
   downloadAttachment(
     accessToken: string,
     providerMessageId: string,
     attachment: AttachmentRef,
-    mailboxAddress: string
+    mailboxAddress: string,
+    options?: AttachmentDownloadOptions
   ): Promise<Buffer>;
 }
 
